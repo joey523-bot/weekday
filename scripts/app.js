@@ -219,7 +219,6 @@ async function startApplication(root) {
 
 function bindAuthEvents(root) {
   const startForm = root.querySelector("#accountStartForm");
-  const loginForm = root.querySelector("#loginForm");
   const setupForm = root.querySelector("#accountSetupForm");
   const stateLabel = root.querySelector("#accountStartState");
   const phoneInput = root.querySelector("#accountPhoneInput");
@@ -227,12 +226,10 @@ function bindAuthEvents(root) {
   let pendingPhone = "";
 
   const showStep = (step) => {
-    root.querySelector(".auth-card__head h2").textContent = step === "login" ? "输入密码" : step === "setup" ? "创建账号" : "输入手机号";
+    root.querySelector(".auth-card__head h2").textContent = step === "setup" ? "确认注册" : "登录星期";
     startForm.hidden = step !== "start";
-    loginForm.hidden = step !== "login";
     setupForm.hidden = step !== "setup";
     if (step === "start") phoneInput.focus();
-    if (step === "login") root.querySelector("#loginPassword").focus();
     if (step === "setup") root.querySelector("#nicknameInput").focus();
   };
 
@@ -247,29 +244,22 @@ function bindAuthEvents(root) {
       const result = await identifyAccount(phoneInput.value);
       pendingPhone = result.phone;
       phoneLabels.forEach((label) => { label.textContent = pendingPhone; });
-      showStep(result.exists ? "login" : "setup");
-      stateLabel.textContent = "";
+      if (!result.exists) {
+        root.querySelector("#setupPassword").value = root.querySelector("#loginPassword").value;
+        root.querySelector("#setupPasswordConfirm").value = "";
+        showStep("setup");
+        stateLabel.textContent = "";
+        return;
+      }
+      stateLabel.textContent = "正在登录…";
+      const logged = await loginAccount({ phone: pendingPhone, password: root.querySelector("#loginPassword").value });
+      if (!retainedAccountMatches(localStorage, logged.user.phone)) clearAccountData();
+      localStorage.removeItem("weekday-retained-account");
+      activeAccount = logged.user;
+      await startApplication(root);
     } catch (error) {
       stateLabel.textContent = error.message;
     } finally {
-      submit.disabled = false;
-    }
-  });
-
-  loginForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const state = root.querySelector("#loginState");
-    state.textContent = "正在登录…";
-    const submit = loginForm.querySelector("button[type=submit]");
-    submit.disabled = true;
-    try {
-      const result = await loginAccount({ phone: pendingPhone, password: root.querySelector("#loginPassword").value });
-      if (!retainedAccountMatches(localStorage, result.user.phone)) clearAccountData();
-      localStorage.removeItem("weekday-retained-account");
-      activeAccount = result.user;
-      await startApplication(root);
-    } catch (error) {
-      state.textContent = error.message;
       submit.disabled = false;
     }
   });

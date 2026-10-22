@@ -1986,3 +1986,6 @@ button.weather-peek__content {
 
 .auth-actions { display:flex; flex-wrap:wrap; gap:12px 24px; margin-top:8px; }
 .auth-actions .auth-back { margin:0; min-height:32px; }
+
+.auth-alternatives { display:flex; flex-direction:column; align-items:flex-start; gap:12px; margin-top:12px; }
+.auth-alternatives .auth-back { margin:0; min-height:32px; text-align:left; }

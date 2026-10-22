@@ -16,6 +16,7 @@ export function setupRecovery(root){
   const {content}=dialog('找回密码');
   content.innerHTML=`<form class="stack-form"><label class="field">手机号<input name="phone" class="input" type="tel" autocomplete="tel" required pattern="1[3-9][0-9]{9}" maxlength="11"></label><button class="button" type="button" data-request>提交找回申请</button><p>提交后，请通过已有联系方式联系管理员。管理员核实身份并发放恢复码后，15分钟内完成重设。</p><label class="field">恢复码<input class="input" name="code" autocomplete="off" maxlength="32"></label><label class="field">新密码<input class="input" name="password" type="password" autocomplete="new-password" maxlength="200"></label><label class="field">确认新密码<input class="input" name="confirm" type="password" autocomplete="new-password" maxlength="200"></label><button class="button" type="submit">重设密码</button><p role="status" aria-live="polite"></p></form>`;
   const form=content.querySelector('form'),status=content.querySelector('[role=status]');
+  form.elements.phone.value=root.querySelector('#accountPhoneInput')?.value||'';
   async function run(action){
    if(!form.elements.phone.reportValidity())return;
    if(action==='reset'&&(!form.elements.password.value||form.elements.password.value!==form.elements.confirm.value)){status.textContent='请填写新密码，并确保两次输入一致';return;}

@@ -34,9 +34,7 @@ try{
  let replay=false;try{await api({action:'login-verify',id:o.id,response});}catch{replay=true;}return {replay};
  });assert.equal(result.replay,true);assert.equal(DB.db.prepare('SELECT COUNT(*) n FROM admin_passkeys').get().n,1);console.log('PASS real WebAuthn virtual authenticator registration, signed login, replay rejection');
  await page.evaluate(async()=>{const {createAuthShell}=await import('/scripts/views/shell.js');document.body.innerHTML=createAuthShell();});
- assert.equal(await page.locator('[data-open-recovery]').isVisible(),false);
- await page.evaluate(()=>{document.querySelector('#accountStartForm').hidden=true;document.querySelector('#loginForm').hidden=false;});
  assert.equal(await page.locator('[data-open-recovery]').isVisible(),true);
- const order=await page.evaluate(()=>{const f=document.querySelector('#loginForm');const submit=f.querySelector('[type=submit]');return !!(submit.compareDocumentPosition(f.querySelector('[data-open-recovery]'))&Node.DOCUMENT_POSITION_FOLLOWING)&&!!(submit.compareDocumentPosition(f.querySelector('[data-auth-back]'))&Node.DOCUMENT_POSITION_FOLLOWING);});assert.equal(order,true);
- console.log('PASS first step hides recovery; login places recovery/change-phone after submit');
+ assert.equal(await page.locator('#loginPassword').isVisible(),true);
+ console.log('PASS unified first screen includes phone, password and recovery');
 }finally{await browser.close();server.close();}
