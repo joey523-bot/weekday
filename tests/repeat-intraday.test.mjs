@@ -97,15 +97,15 @@ test('actual workdays include makeup Saturday and exclude Sunday/holidays', () =
   assert.deepEqual(dueTimes(item({ freq: 'weekday', workday: 'weekdays' }), '2026-10-10T08:00:00'), []);
 });
 test('unknown next calendar year pauses the future but not the last known point', () => {
-  const entry = item({ freq: 'weekday', workday: 'actual', startDate: '2026-12-31' });
-  const known = nextFixedOccurrence(entry, cn('2026-12-31T20:59:59'));
+  const entry = item({ freq: 'weekday', workday: 'actual', startDate: '2027-12-31' });
+  const known = nextFixedOccurrence(entry, cn('2027-12-31T20:59:59'));
   assert.equal(known.status, 'active');
   assert.equal(known.occurrence.repeat.scheduledTime, '21:00');
-  assert.equal(nextFixedOccurrence(entry, cn('2026-12-31T21:00:00')).status, 'calendar_wait');
-  assert.deepEqual(dueTimes(entry, '2026-12-31T21:00:59'), ['21:00']);
-  assert.deepEqual(dueTimes(entry, '2027-01-01T08:00:00'), []);
-  const finite = { ...entry, repeat: { ...entry.repeat, endDate: '2026-12-31' } };
-  assert.equal(nextFixedOccurrence(finite, cn('2026-12-31T21:00:00')).status, 'ended');
+  assert.equal(nextFixedOccurrence(entry, cn('2027-12-31T21:00:00')).status, 'calendar_wait');
+  assert.deepEqual(dueTimes(entry, '2027-12-31T21:00:59'), ['21:00']);
+  assert.deepEqual(dueTimes(entry, '2028-01-01T08:00:00'), []);
+  const finite = { ...entry, repeat: { ...entry.repeat, endDate: '2027-12-31' } };
+  assert.equal(nextFixedOccurrence(finite, cn('2027-12-31T21:00:00')).status, 'ended');
 });
 test('exact occurrence lookup defaults to first point and rejects nonexistent points', () => {
   const entry = item();

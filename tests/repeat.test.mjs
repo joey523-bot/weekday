@@ -27,7 +27,7 @@ test('weekly multi-selection and N-week intervals anchored to start week', () =>
 test('actual workdays respect makeup days and fail closed for unknown year', () => {
   assert.equal(firstRepeatDate(rule({ freq: 'weekday', startDate: '2026-10-10' })).date, '2026-10-10');
   assert.equal(firstRepeatDate(rule({ freq: 'weekday', startDate: '2026-10-10', workday: 'weekdays' })).date, '2026-10-12');
-  assert.equal(next(rule({ freq: 'weekday' }), { today: '2026-12-31', afterDate: '2026-12-31' }).status, 'calendar_wait');
+  assert.equal(next(rule({ freq: 'weekday' }), { today: '2027-12-31', afterDate: '2027-12-31' }).status, 'calendar_wait');
   assert.equal(firstRepeatDate(rule({ freq: 'weekday', startDate: '2027-01-01', workday: 'weekdays' })).date, '2027-01-01');
 });
 test('end is inclusive, resume and skip preserve mode semantics', () => {
@@ -136,13 +136,13 @@ test('fixed months, leap years, N-week slots and makeup workdays retain calendar
 });
 
 test('unknown future workday calendar does not swallow the last known due; v1 unknown dates are never trusted',()=>{
-  const item=fixed({freq:'weekday',startDate:'2026-12-31',workday:'actual'});
-  assert.equal(nextFixedOccurrence(item,cn('2026-12-31T16:28:00')).status,'calendar_wait');
-  assert.equal(fixedDueOccurrences(item,cn('2026-12-31T16:30:00'))[0].repeat.scheduledDate,'2026-12-31');
-  const legacy=fixed({version:1,freq:'weekday',startDate:'2027-01-01',scheduledDate:'2027-01-01',workday:'actual',status:'calendar_wait'},{date:'2027-01-01'});
-  assert.equal(fixedOccurrenceForDate(legacy,'2027-01-01'),null);
-  assert.equal(fixedDueOccurrences(legacy,cn('2027-01-01T16:30:00')).length,0);
-  assert.equal(nextFixedOccurrence(legacy,cn('2027-01-01T16:28:00')).status,'calendar_wait');
+  const item=fixed({freq:'weekday',startDate:'2027-12-31',workday:'actual'});
+  assert.equal(nextFixedOccurrence(item,cn('2027-12-31T16:28:00')).status,'calendar_wait');
+  assert.equal(fixedDueOccurrences(item,cn('2027-12-31T16:30:00'))[0].repeat.scheduledDate,'2027-12-31');
+  const legacy=fixed({version:1,freq:'weekday',startDate:'2028-01-01',scheduledDate:'2028-01-01',workday:'actual',status:'calendar_wait'},{date:'2028-01-01'});
+  assert.equal(fixedOccurrenceForDate(legacy,'2028-01-01'),null);
+  assert.equal(fixedDueOccurrences(legacy,cn('2028-01-01T16:30:00')).length,0);
+  assert.equal(nextFixedOccurrence(legacy,cn('2028-01-01T16:28:00')).status,'calendar_wait');
 });
 
 test('template and override allowlists cannot replace identity or scheduling fields; malformed times fail closed',()=>{

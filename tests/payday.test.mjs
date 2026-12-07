@@ -77,7 +77,7 @@ test("home panel renders exact countdown, payday and unknown-calendar state", ()
   for (const [today,expected] of [["2026-09-28","2"],["2026-09-30","0"],["2026-10-01","35"]]) {
     const r=refs(); renderSalaryPanel(state,r,date(today)); assert.equal(r.salaryCountdown.textContent,expected);
   }
-  const r=refs(); renderSalaryPanel(state,r,date("2027-01-01"));
+  const r=refs(); renderSalaryPanel(state,r,date("2028-01-01"));
   assert.equal(r.salaryCountdown.textContent,"--");
   assert.match(r.salaryDate.textContent,/待更新/);
   assert.match(r.salaryReminderState.textContent,/暂停/);
@@ -85,11 +85,11 @@ test("home panel renders exact countdown, payday and unknown-calendar state", ()
 });
 
 test("missing calendar never invents dates or breaks the salary agenda", () => {
-  assert.throws(()=>getSalaryExecutionParts(2027,1,5),CalendarUnavailableError);
-  assert.equal(getNextSalaryDate(5,date("2026-12-05")),null);
-  assert.equal(getSalaryCycleProgress(5,date("2027-01-01")),null);
-  assert.deepEqual(buildSalaryAgenda(5,4,date("2027-01-01")),[]);
-  assert.deepEqual(buildSalaryAgenda(5,4,date("2026-11-01")).map(p=>p.date),["2026-11-05","2026-12-04"]);
+  assert.throws(()=>getSalaryExecutionParts(2028,1,5),CalendarUnavailableError);
+  assert.equal(getNextSalaryDate(5,date("2027-12-04")),null);
+  assert.equal(getSalaryCycleProgress(5,date("2028-01-01")),null);
+  assert.deepEqual(buildSalaryAgenda(5,4,date("2028-01-01")),[]);
+  assert.deepEqual(buildSalaryAgenda(5,4,date("2026-11-01")).map(p=>p.date),["2026-11-05","2026-12-04","2027-01-05","2027-02-04"]);
 });
 
 test("default is fifth while explicit existing salary settings survive", () => {
@@ -134,17 +134,17 @@ test("worker sends October cycle on Sep 30, suppresses duplicate and respects ho
 test("missing calendar does not send or advance salary delivery state", async t => {
   const sent=[];t.mock.method(webpush,"sendNotification",async (...args)=>sent.push(args));
   t.mock.method(console,"warn",()=>{});
-  const env=fakeEnv(); await processSalaryEntry(entry,env,new Date("2027-01-05T01:00:00Z"));
+  const env=fakeEnv(); await processSalaryEntry(entry,env,new Date("2028-01-05T01:00:00Z"));
   assert.equal(sent.length,0);assert.equal(env.writes.length,0);
 });
 
 test("scheduler still sends custom reminder when salary calendar is unavailable", async t => {
-  t.mock.timers.enable({apis:["Date"],now:new Date("2027-01-05T01:05:00Z")});
+  t.mock.timers.enable({apis:["Date"],now:new Date("2028-01-05T01:05:00Z")});
   t.mock.method(console,"warn",()=>{}); t.mock.method(webpush,"setVapidDetails",()=>{});
   const sent=[];t.mock.method(webpush,"sendNotification",async (_s,p)=>sent.push(JSON.parse(p)));
   const env=fakeEnv();const original=env.DB.prepare;
   env.DB.prepare=sql=> sql.includes("FROM reminder_snoozes") ? {bind(){return this;},async all(){return {results:[]};}} : sql.includes("SELECT") ? {async all(){return {results: sql.includes("INNER JOIN")
-    ? [{...entry, reminder_id:"r1",title:"测试事项",reminder_date:"2027-01-05",last_sent_key:""}] : [entry]};}} : original(sql);
+    ? [{...entry, reminder_id:"r1",title:"测试事项",reminder_date:"2028-01-05",last_sent_key:""}] : [entry]};}} : original(sql);
   let pending;await worker.scheduled({},env,{waitUntil(p){pending=p;}});await pending;
   assert.equal(sent.length,1);assert.equal(sent[0].title,"测试事项");
   assert.equal(sent[0].body,"今天需要处理：测试事项。");

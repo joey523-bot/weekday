@@ -90,7 +90,7 @@ test('concurrent Cron claims each device independently and leaves legacy date-on
 
 test('workday rules include makeup Saturday, exclude holiday/weekend, and never catch up outside the daily window', async t => {
   const f = fixture(t);
-  for (const date of ['2026-10-01', '2026-10-05', '2026-10-11', '2027-01-04']) {
+  for (const date of ['2026-10-01', '2026-10-05', '2026-10-11', '2028-01-04']) {
     for (const time of times) await processRepeatAccount(await f.record(), f.env, at(`${date}T${time}:00`));
   }
   assert.equal(f.sent.length, 0);

@@ -52,7 +52,7 @@ for (const [day,count] of [['2026-09-28',2],['2026-09-29',1],['2026-09-30',0],['
 }
 test('no holiday/weekend/unknown-year/off-hour delivery; fixed Shanghai timezone',async t=>{
   const f=fixture(t);t.mock.method(console,'warn',()=>{});
-  for (const day of ['2026-09-19','2026-09-25','2026-10-01','2026-10-05','2027-01-05','2026-12-07'])
+  for (const day of ['2026-09-19','2026-09-25','2026-10-01','2026-10-05','2028-01-05','2027-12-06'])
     await processDailyCountdownEntry(f.entry(),f.env,at(day));
   for (const h of ['09:59:59','11:00:00','18:00:00']) await processDailyCountdownEntry(f.entry(),f.env,at('2026-09-28',h));
   assert.equal(f.sent.length,0);assert.equal(f.entry().daily_last_sent_key,'');

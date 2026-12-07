@@ -15,7 +15,7 @@ test('overtime and dated targets ignore lateness; date exception never leaks',()
  c.records['2026-10-26']='11:00';assert.equal(clockoutFor(c,'2026-10-26',now).time,'20:30');
 });
 test('rest, makeup workday, calendar unavailable and same-day overflow',()=>{
- const c=settings();assert.equal(clockoutFor(c,'2026-10-18',now).status,'rest');assert.equal(clockoutFor(c,'2026-10-10',now).status,'missing');assert.equal(clockoutFor(c,'2027-01-04',now).status,'calendar_wait');
+ const c=settings();assert.equal(clockoutFor(c,'2026-10-18',now).status,'rest');assert.equal(clockoutFor(c,'2026-10-10',now).status,'missing');assert.equal(clockoutFor(c,'2028-01-04',now).status,'calendar_wait');
  c.records[date]='23:00';assert.equal(clockoutFor(c,date,now).status,'invalid');c.dates[date]={kind:'rest'};assert.equal(clockoutFor(c,date,now).status,'rest');
 });
 test('at target, state becomes due; invalid dates are rejected',()=>{

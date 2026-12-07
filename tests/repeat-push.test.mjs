@@ -231,10 +231,10 @@ test('v2 data needs capability2 on both incoming and stored sides; v1 clients st
 });
 
 test('unknown future calendar preserves last known delayed reminder but never guesses next year',async t=>{
- const f=fixture(t);f.update(s=>{const item=s.reminders[0];item.date='2026-12-31';item.repeat={...item.repeat,version:2,freq:'weekday',workday:'actual',startDate:'2026-12-31',scheduledDate:'2026-12-31'};});
- await processRepeatAccount(await f.record(),f.env,at('2026-12-31T09:20:00'));
- await processRepeatAccount(await f.record(),f.env,at('2027-01-01T09:20:00'));
- assert.equal(f.sent.length,1);assert.equal(f.sent[0].tag,'repeat-series-2026-12-31');
+ const f=fixture(t);f.update(s=>{const item=s.reminders[0];item.date='2027-12-31';item.repeat={...item.repeat,version:2,freq:'weekday',workday:'actual',startDate:'2027-12-31',scheduledDate:'2027-12-31'};});
+ await processRepeatAccount(await f.record(),f.env,at('2027-12-31T09:20:00'));
+ await processRepeatAccount(await f.record(),f.env,at('2028-01-01T09:20:00'));
+ assert.equal(f.sent.length,1);assert.equal(f.sent[0].tag,'repeat-series-2027-12-31');
 });
 
 test('after mode remains completion dependent and never projects later dates',async t=>{
