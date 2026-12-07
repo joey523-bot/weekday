@@ -1,27 +1,95 @@
 import { json } from '../../_utils/http.js';
 import { recoveryPlants, collectedAt } from '../../_utils/botanical-cache.js';
+import { additionalPlants, additionalCollectedAt } from '../../_utils/botanical-reserve.js';
 import { onlineBatch, plantKey } from '../../_utils/botanical-source.js';
-const choose=(plants,excluded)=>{const available=plants.filter(p=>!excluded.has(plantKey(p))&&!excluded.has(p.title));return available[crypto.getRandomValues(new Uint32Array(1))[0]%available.length];};
-const reply=(plant,cached=false,date='')=>json({plant,cached,collectedAt:date},{headers:{'Cache-Control':'no-store'}});
-export async function onRequestGet({request}){
- const url=new URL(request.url),excluded=new Set([url.searchParams.get('exclude')||'']);
- try{const seen=JSON.parse(url.searchParams.get('seen')||'[]');if(Array.isArray(seen))seen.slice(-500).forEach(k=>{if(typeof k==='string'&&k.length<120)excluded.add(k)});}catch{}
- const cache=globalThis.caches?.default;
- const poolKey=new Request(new URL('/__botanical/online-pool-v3',request.url));
- const backoffKey=new Request(new URL('/__botanical/backoff-v2',request.url));
- let previous;try{previous=await (await cache?.match(poolKey))?.json();}catch{}
- const pool=[...(previous?.plants||[]),...recoveryPlants].filter((p,i,a)=>a.findIndex(q=>plantKey(q)===plantKey(p))===i);
- const selected=choose(pool,excluded);
- if(selected&&previous&&Date.now()-previous.savedAt<6*3600000)return reply(selected,true,previous.date);
- const fallback=(code='NO_UNSEEN_PLANTS',retryAfter=0)=>selected?reply(selected,true,previous?.date||collectedAt):json({error:code==='NO_UNSEEN_PLANTS'?'当前缓存没有未看过的花草，可以回看或稍后换批重试。':'资料源暂时无法补充新内容，当前花草仍保留。',code,retryAfter},{status:code==='NO_UNSEEN_PLANTS'?409:503,headers:retryAfter?{'Retry-After':String(retryAfter)}:{}});
- try{const waiting=await cache?.match(backoffKey);if(waiting){const reason=await waiting.text();return fallback(reason==='source_http_429'?'SOURCE_RATE_LIMITED':'SOURCE_RETRY_LATER',30);}}catch{}
- try{
- try{await cache?.put(backoffKey,new Response('loading',{headers:{'Cache-Control':'public,max-age=30'}}));}catch{}
- const cursorKey=new Request(new URL('/__botanical/page-cursor-v1',request.url));
- let page=1;try{const saved=await (await cache?.match(cursorKey))?.json();if(Number.isInteger(saved?.page))page=saved.page;}catch{}
- try{await cache?.put(cursorKey,json({page:page>=100?1:page+1},{headers:{'Cache-Control':'public,max-age=604800'}}));}catch{}
- const plants=await onlineBatch(excluded,page);
- if(plants.length){const updated={plants:[...plants,...pool].filter((p,i,a)=>a.findIndex(q=>plantKey(q)===plantKey(p))===i).slice(0,500),savedAt:Date.now(),date:new Date().toISOString().slice(0,10)};try{await cache?.put(poolKey,json(updated,{headers:{'Cache-Control':'public,max-age=604800'}}));}catch{}return reply(choose(plants,excluded));}
- }catch(error){try{await cache?.put(backoffKey,new Response(error.code||'temporarily unavailable',{headers:{'Cache-Control':'public,max-age=900'}}));}catch{}return fallback(error.code==='source_http_429'?'SOURCE_RATE_LIMITED':'SOURCE_UNAVAILABLE',error.code==='source_http_429'?900:30);}
- return fallback();
+
+const reserve = [...additionalPlants, ...recoveryPlants];
+const matchesHistory = (plant, seen) => seen.has(plantKey(plant)) || seen.has(plant.title);
+const choose = plants => plants[crypto.getRandomValues(new Uint32Array(1))[0] % plants.length];
+const reply = (plant, cached, date) => json({ plant, cached, collectedAt: date }, { headers: { 'Cache-Control': 'no-store' } });
+
+export async function onRequestGet({ request, waitUntil }) {
+  const url = new URL(request.url);
+  const seen = new Set([url.searchParams.get('exclude') || '']);
+  try {
+    const history = JSON.parse(url.searchParams.get('seen') || '[]');
+    if (Array.isArray(history)) {
+      for (const id of history.slice(-500)) if (typeof id === 'string' && id.length < 120) seen.add(id);
+    }
+  } catch { /* Older or malformed history can still exclude the current plant. */ }
+
+  const cache = globalThis.caches?.default;
+  const key = path => new Request(new URL('/__botanical/' + path, url));
+  const poolKey = key('online-pool-v3');
+  const cursorKey = key('page-cursor-v2');
+  const cooldownKey = key('refill-v3');
+  const read = async k => { try { return await (await cache?.match(k))?.json(); } catch { return null; } };
+  const write = async (k, data, seconds) => {
+    try { await cache?.put(k, json(data, { headers: { 'Cache-Control': 'public,max-age=' + seconds } })); }
+    catch { /* The fetched records are usable even when edge caching fails. */ }
+  };
+
+  const previous = await read(poolKey);
+  const stored = previous?.plants || [];
+  const unseen = plants => plants.filter(p => !matchesHistory(p, seen));
+  const online = unseen(stored);
+  const extra = unseen(additionalPlants);
+  const backup = unseen(recoveryPlants);
+  const offer = online.length ? reply(choose(online), true, previous.date)
+    : extra.length ? reply(choose(extra), true, additionalCollectedAt)
+    : backup.length ? reply(choose(backup), true, collectedAt) : null;
+  const fresh = previous && Date.now() - previous.savedAt < 6 * 3600_000;
+  if (fresh && online.length > 5) return offer;
+
+  const failed = (code, retry = 0) => json({ code, retryAfter: retry }, {
+    status: code === 'NO_UNSEEN_PLANTS' ? 409 : 503,
+    headers: { 'Cache-Control': 'no-store', ...(retry ? { 'Retry-After': String(retry) } : {}) }
+  });
+  const cooldown = await read(cooldownKey);
+  if (cooldown?.until > Date.now()) {
+    return offer || failed(cooldown.code, Math.ceil((cooldown.until - Date.now()) / 1000));
+  }
+  const pause = (code, seconds) => write(cooldownKey, { code, until: Date.now() + seconds * 1000 }, seconds);
+  async function refill() {
+    await pause('SOURCE_RETRY_LATER', 30);
+    const excluded = new Set(seen);
+    for (const p of [...stored, ...reserve]) excluded.add(plantKey(p));
+    // The bundled reserve was collected through result 1100 (50 results per live page).
+    let page = (await read(cursorKey))?.page || 23;
+    try {
+      // Skip a sparse or already-known page within the same refresh.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const next = page >= 100 ? 1 : page + 1;
+        await write(cursorKey, { page: next }, 604800);
+        const plants = await onlineBatch(excluded, page);
+        if (plants.length) {
+          const date = new Date().toISOString().slice(0, 10);
+          const latest = (await read(poolKey))?.plants || stored;
+          const pool = new Map();
+          for (const plant of [...plants, ...latest]) {
+            if (!pool.has(plantKey(plant))) pool.set(plantKey(plant), plant);
+          }
+          await write(poolKey, { plants: [...pool.values()].slice(0, 500), savedAt: Date.now(), date }, 604800);
+          await write(cooldownKey, { until: 0 }, 1);
+          return reply(choose(plants), false, date);
+        }
+        page = next;
+      }
+      await write(cooldownKey, { until: 0 }, 1);
+      return failed('NO_UNSEEN_PLANTS');
+    } catch (error) {
+      const limited = error.code === 'source_http_429';
+      const code = limited ? 'SOURCE_RATE_LIMITED' : 'SOURCE_UNAVAILABLE';
+      const retry = limited ? 900 : 30;
+      await pause(code, retry);
+      return failed(code, retry);
+    }
+  }
+
+  if (offer && waitUntil) {
+    waitUntil(refill());
+    return offer;
+  }
+  const result = await refill();
+  return result.ok ? result : offer || result;
 }

@@ -9,7 +9,7 @@ export function normalized(p){
 }
 
 export async function onlineBatch(excluded=new Set(),page=1+crypto.getRandomValues(new Uint32Array(1))[0]%20){
- const search=new URL('https://api.inaturalist.org/v1/taxa');search.search=new URLSearchParams({iconic_taxa:'Plantae',rank:'species',order_by:'observations_count',per_page:'50',page:String(page),locale:'zh-CN'});
+ const search=new URL('https://api.inaturalist.org/v1/taxa');search.search=new URLSearchParams({taxon_id:'47126',rank:'species',order_by:'observations_count',per_page:'50',page:String(page),locale:'zh-CN'});
  const {results=[]}=await read(search);
  const candidates=results.filter(p=>p.iconic_taxon_name==='Plantae'&&/[\u3400-\u9fff]/.test(p.preferred_common_name||'')&&!excluded.has('inat:'+p.id)&&!excluded.has(p.preferred_common_name)&&licenses[p.default_photo?.license_code]);
  if(!candidates.length)return [];
