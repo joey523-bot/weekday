@@ -2,14 +2,14 @@ const key='weekday:botanical-online:v1';
 export const botanicalDay=(now=new Date())=>new Intl.DateTimeFormat('sv-SE').format(now);
 export function validPlant(p){return p&&typeof p.title==='string'&&typeof p.summary==='string'&&typeof p.author==='string'&&typeof p.license==='string'&&['source','image','imageSource','licenseUrl'].every(k=>typeof p[k]==='string'&&/^https:\/\//.test(p[k]));}
 export function readBotanicalCache(){try{const c=JSON.parse(localStorage.getItem(key));return validPlant(c?.plant)&&typeof c.day==='string'?c:null;}catch{return null;}}
-export async function fetchBotanical(exclude=''){
+export async function fetchBotanical(exclude='',{review=false}={}){
  const current=readBotanicalCache()?.plant;if(current)rememberPlant(current);
- const seen=readSeen();
+ const seen=review?[]:readSeen();
  const r=await fetch('/api/botanical/today?'+new URLSearchParams({exclude,seen:JSON.stringify(seen)}),{signal:AbortSignal.timeout(25000),cache:'no-store'});
- if(!r.ok){let data;try{data=await r.json();}catch{}const e=Error(data?.code==='NO_UNSEEN_PLANTS'?'这批花草已经看过了，等资料源补充后再换一株。':'花草资料暂时连接不上');e.code=data?.code;throw e;}const {plant,cached=false,collectedAt}=await r.json();
+ if(!r.ok){let data;try{data=await r.json();}catch{}const messages={NO_UNSEEN_PLANTS:'当前缓存没有未看过的花草，可以稍后换批重试，或回看已看过的。',SOURCE_RATE_LIMITED:'资料源访问受限，暂时无法补充新花草，请稍后再试。',SOURCE_RETRY_LATER:'资料正在补充或等待重试，请稍后再试。',SOURCE_UNAVAILABLE:'资料源暂时连接不上，当前花草仍保留。'};const e=Error(messages[data?.code]||'花草资料暂时连接不上');e.code=data?.code;e.retryAfter=data?.retryAfter;throw e;}const {plant,cached=false,collectedAt}=await r.json();
  if(!validPlant(plant)||plant.title===exclude||seen.includes(plantKey(plant)))throw Error('暂时没有新的花草');
  rememberPlant(plant);
- const value={day:botanicalDay(),plant,cached,collectedAt};let persisted=true;try{localStorage.setItem(key,JSON.stringify(value));}catch{persisted=false;}
+ const value={day:botanicalDay(),plant,cached,collectedAt,review};let persisted=true;try{localStorage.setItem(key,JSON.stringify(value));}catch{persisted=false;}
  return {...value,persisted};
 }
 

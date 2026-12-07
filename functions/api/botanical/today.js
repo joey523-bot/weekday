@@ -13,12 +13,15 @@ export async function onRequestGet({request}){
  const pool=[...(previous?.plants||[]),...recoveryPlants].filter((p,i,a)=>a.findIndex(q=>plantKey(q)===plantKey(p))===i);
  const selected=choose(pool,excluded);
  if(selected&&previous&&Date.now()-previous.savedAt<6*3600000)return reply(selected,true,previous.date);
- const fallback=()=>selected?reply(selected,true,previous?.date||collectedAt):json({error:'最近收集的花草已经看过了，资料源暂时没有补充新内容，请稍后再试。',code:'NO_UNSEEN_PLANTS'},{status:409});
- try{if(await cache?.match(backoffKey))return fallback();}catch{}
+ const fallback=(code='NO_UNSEEN_PLANTS',retryAfter=0)=>selected?reply(selected,true,previous?.date||collectedAt):json({error:code==='NO_UNSEEN_PLANTS'?'当前缓存没有未看过的花草，可以回看或稍后换批重试。':'资料源暂时无法补充新内容，当前花草仍保留。',code,retryAfter},{status:code==='NO_UNSEEN_PLANTS'?409:503,headers:retryAfter?{'Retry-After':String(retryAfter)}:{}});
+ try{const waiting=await cache?.match(backoffKey);if(waiting){const reason=await waiting.text();return fallback(reason==='source_http_429'?'SOURCE_RATE_LIMITED':'SOURCE_RETRY_LATER',30);}}catch{}
  try{
  try{await cache?.put(backoffKey,new Response('loading',{headers:{'Cache-Control':'public,max-age=30'}}));}catch{}
- const plants=await onlineBatch(excluded);
+ const cursorKey=new Request(new URL('/__botanical/page-cursor-v1',request.url));
+ let page=1;try{const saved=await (await cache?.match(cursorKey))?.json();if(Number.isInteger(saved?.page))page=saved.page;}catch{}
+ try{await cache?.put(cursorKey,json({page:page>=100?1:page+1},{headers:{'Cache-Control':'public,max-age=604800'}}));}catch{}
+ const plants=await onlineBatch(excluded,page);
  if(plants.length){const updated={plants:[...plants,...pool].filter((p,i,a)=>a.findIndex(q=>plantKey(q)===plantKey(p))===i).slice(0,500),savedAt:Date.now(),date:new Date().toISOString().slice(0,10)};try{await cache?.put(poolKey,json(updated,{headers:{'Cache-Control':'public,max-age=604800'}}));}catch{}return reply(choose(plants,excluded));}
- }catch(error){try{await cache?.put(backoffKey,new Response(error.code||'temporarily unavailable',{headers:{'Cache-Control':'public,max-age=900'}}));}catch{}}
+ }catch(error){try{await cache?.put(backoffKey,new Response(error.code||'temporarily unavailable',{headers:{'Cache-Control':'public,max-age=900'}}));}catch{}return fallback(error.code==='source_http_429'?'SOURCE_RATE_LIMITED':'SOURCE_UNAVAILABLE',error.code==='source_http_429'?900:30);}
  return fallback();
 }

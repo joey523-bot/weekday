@@ -21,9 +21,22 @@ test('first open during rate limit returns attributed real recovery content; sha
 test('continuous browsing excludes history and reports exhaustion instead of silently repeating',async()=>{
  const oldFetch=global.fetch,oldCaches=global.caches;
  const pool=Array.from({length:12},(_,i)=>({...plant,title:'植物'+i,recordSource:'https://www.inaturalist.org/taxa/'+(1000+i)}));
- global.caches={default:{match:async key=>key.url.includes('online-pool-v3')?Response.json({plants:pool,savedAt:Date.now(),date:'2026-10-21'}):undefined,put:async()=>{}}};global.fetch=async()=>new Response('',{status:429});
+ global.caches={default:{match:async key=>key.url.includes('online-pool-v3')?Response.json({plants:pool,savedAt:Date.now(),date:'2026-10-21'}):undefined,put:async()=>{}}};global.fetch=async()=>Response.json({results:[]});
  const {recoveryPlants:initial}=await import('../functions/_utils/botanical-cache.js');const seen=initial.map(p=>'inat:'+p.recordSource.split('/').at(-1));try{for(let i=0;i<12;i++){const r=await onRequestGet({request:new Request('https://test/api/botanical/today?seen='+encodeURIComponent(JSON.stringify(seen)))});const {plant:p}=await r.json();assert.ok(p);const key='inat:'+p.recordSource.split('/').at(-1);assert.ok(!seen.includes(key));seen.push(key);} // Recovery records remain eligible until viewed too.
  const {recoveryPlants}=await import('../functions/_utils/botanical-cache.js');seen.push(...recoveryPlants.map(p=>'inat:'+p.recordSource.split('/').at(-1)));
  const last=await onRequestGet({request:new Request('https://test/api/botanical/today?seen='+encodeURIComponent(JSON.stringify(seen)))});assert.equal(last.status,409);assert.equal((await last.json()).code,'NO_UNSEEN_PLANTS');
  }finally{global.fetch=oldFetch;global.caches=oldCaches;}
+});
+
+test('seen cache plus upstream failure is not reported as real exhaustion',async()=>{
+ const old=global.fetch;const {recoveryPlants}=await import('../functions/_utils/botanical-cache.js');const seen=recoveryPlants.map(p=>'inat:'+p.recordSource.split('/').at(-1));const request=new Request('https://test/api/botanical/today?seen='+encodeURIComponent(JSON.stringify(seen)));
+ try{global.fetch=async()=>new Response('',{status:429});let r=await onRequestGet({request});assert.equal(r.status,503);assert.equal((await r.json()).code,'SOURCE_RATE_LIMITED');global.fetch=async()=>{throw Error('offline')};r=await onRequestGet({request});assert.equal((await r.json()).code,'SOURCE_UNAVAILABLE');}finally{global.fetch=old;}
+});
+test('explicit review permits seen content without erasing discovery history',async()=>{
+ const {rememberPlant,readSeen}=await import('../scripts/services/botanical.js');const oldFetch=global.fetch,oldStorage=global.localStorage;const m=new Map();global.localStorage={getItem:k=>m.get(k),setItem:(k,v)=>m.set(k,v)};const prior={...plant,title:'已看过'};
+ try{rememberPlant(prior);global.fetch=async url=>{assert.deepEqual(JSON.parse(new URL(url,'https://test').searchParams.get('seen')),[]);return Response.json({plant:prior,cached:true})};await fetchBotanical('另一株',{review:true});assert.ok(readSeen().includes('已看过'));}finally{global.fetch=oldFetch;global.localStorage=oldStorage;}
+});
+test('unsuccessful online batches advance the search page instead of randomly rescanning old pages',async()=>{
+ const oldFetch=global.fetch,oldCaches=global.caches;const state=new Map(),pages=[];global.caches={default:{match:async key=>key.url.includes('page-cursor')?state.get(key.url)?.clone():undefined,put:async(key,r)=>{if(key.url.includes('page-cursor'))state.set(key.url,r.clone())}}};global.fetch=async url=>{pages.push(new URL(url).searchParams.get('page'));return Response.json({results:[]})};
+ try{for(let i=0;i<3;i++)await onRequestGet({request:new Request('https://test/api/botanical/today')});assert.deepEqual(pages,['1','2','3']);}finally{global.fetch=oldFetch;global.caches=oldCaches;}
 });
