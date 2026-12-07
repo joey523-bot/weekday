@@ -1,4 +1,4 @@
-const APP_VERSION = "20261022.auth.3";
+const APP_VERSION = "20261207.payday.1";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",

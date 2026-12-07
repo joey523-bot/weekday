@@ -11,7 +11,7 @@ function plantMarkup(plant) {
 }
 export function setupDesktop(root) {
  const stack=root.querySelector('.overview-stack');
- const panel=document.createElement('article');panel.className='desktop-only desktop-botanical desktop-card';panel.innerHTML='<header><h2>今日花草</h2><button type="button" data-next-plant>换一株 ↻</button></header><div data-plant-body></div><p class="desktop-plant-state" role="status"></p>';stack.append(panel);
+ const panel=document.createElement('article');panel.className='desktop-only desktop-botanical desktop-card';panel.innerHTML='<header><h2>今日花草</h2><button type="button" data-next-plant>换一株 ↻</button></header><div data-plant-body></div><p class="desktop-plant-state" role="status"></p><button type="button" class="button button--secondary" data-review-plants hidden>回看已看过的</button>';stack.append(panel);
  const weather=document.createElement('article');weather.className='desktop-only desktop-weather desktop-card';weather.innerHTML='<header><h2>接下来的天气</h2><button type="button" data-switch-view="weather">查看详情 ›</button></header><div id="desktopWeatherBody"></div>';stack.append(weather);
  const moon=document.createElement('article');moon.className='desktop-only desktop-moon desktop-card';moon.innerHTML='<header><h2>今晚的月亮</h2><button type="button" data-open-dialog="moonDetailDialog">详情 ›</button></header><div id="desktopMoonBody"></div>';stack.append(moon);
  const nav=document.createElement('nav');nav.className='desktop-only desktop-nav';nav.setAttribute('aria-label','桌面导航');nav.innerHTML='<button type="button" data-switch-view="overview">回到首页</button><button type="button" data-switch-view="settings">设置</button>';root.querySelector('.app-header').append(nav);
@@ -29,15 +29,16 @@ export function setupDesktop(root) {
  const layoutLabel=()=>{heading.textContent=window.matchMedia('(min-width:1100px)').matches?'别忘了':'当前事项';};layoutLabel();window.matchMedia('(min-width:1100px)').addEventListener('change',layoutLabel);
  const paint=()=>{body.innerHTML=plantMarkup(selection?.plant);const image=body.querySelector('img');if(image)image.onerror=()=>{image.hidden=true;status.textContent='图片暂未加载，仍可阅读资料或查看来源。';};};
  let busy=false;
- async function load(force=false){
+ const reviewButton=panel.querySelector('[data-review-plants]');
+ async function load(force=false,review=false){
   if(busy||!window.matchMedia('(min-width:1100px)').matches)return;
   if(!force&&selection?.day===botanicalDay()){paint();if(selection.cached)status.textContent='最近收集的花草 · '+(selection.collectedAt||'');return;}
-  busy=true;button.disabled=true;status.textContent='正在联网寻找花草…';
-  try{selection=await fetchBotanical(selection?.plant.title||'');paint();status.textContent=selection.cached?'资料源暂忙，先看看最近收集的花草。':selection.persisted?'今天再次打开会保留这一株。':'已更新，浏览器暂时无法保存。';}
-  catch(error){if(selection){paint();status.textContent=error.code==='NO_UNSEEN_PLANTS'?error.message:'暂时连接不上，先看看上次留下的花草。';}else{body.innerHTML='<p class="desktop-plant-line">花草资料暂不可用</p><p>稍后点“换一株”再试试。</p>';status.textContent='稍后再试，也可以先看看天气和月亮。';}}
-  finally{busy=false;button.disabled=false;}
+  busy=true;button.disabled=true;reviewButton.disabled=true;status.textContent='正在联网寻找花草…';
+  try{selection=await fetchBotanical(selection?.plant.title||'',{review});paint();reviewButton.hidden=true;status.textContent=review?'正在回看已看过的花草；浏览历史仍保留。':selection.cached?'最近收集的花草 · '+(selection.collectedAt||''):selection.persisted?'今天再次打开会保留这一株。':'已更新，浏览器暂时无法保存。';}
+  catch(error){reviewButton.hidden=false;if(selection){paint();status.textContent=error.code?error.message:'暂时连接不上，先看看上次留下的花草。';reviewButton.hidden=false;}else{body.innerHTML='<p class="desktop-plant-line">花草资料暂不可用</p><p>稍后点“换一株”再试试。</p>';status.textContent='稍后再试，也可以先看看天气和月亮。';}}
+  finally{busy=false;button.disabled=false;reviewButton.disabled=false;}
  }
- paint();button.addEventListener('click',()=>load(true));
+ paint();button.addEventListener('click',()=>load(true));reviewButton.addEventListener('click',()=>load(true,true));
  const visible=()=>{if(document.visibilityState==='visible')load();};
  document.addEventListener('visibilitychange',visible);window.addEventListener('focus',visible);
  window.matchMedia('(min-width:1100px)').addEventListener('change',visible);load();
