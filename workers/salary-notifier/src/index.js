@@ -14,68 +14,78 @@ import { isChinaWorkday, CalendarUnavailableError } from "../../../scripts/utils
 const DAY_MS = 86400000;
 const FIXED_TIMEZONE = "Asia/Shanghai";
 
+function readFiveMinuteReminders(env) {
+  return Promise.all([
+    env.DB.prepare(
+    `
+      SELECT
+        installation_id,
+        user_id,
+        endpoint,
+        p256dh,
+        auth,
+        salary_day,
+        lead_days,
+        reminder_hour,
+        timezone,
+        last_sent_key
+      FROM salary_push_subscriptions
+      WHERE enabled = 1
+    `
+    ).all(),
+    env.DB.prepare(
+      `
+        SELECT
+          rules.installation_id,
+          rules.reminder_id,
+          rules.title,
+          rules.category,
+          rules.reminder_date,
+          rules.lead_days,
+          rules.reminder_hour,
+          rules.last_sent_key,
+          subscriptions.endpoint,
+          subscriptions.p256dh,
+          subscriptions.auth,
+          subscriptions.timezone,
+          subscriptions.user_id
+        FROM reminder_push_rules rules
+        INNER JOIN salary_push_subscriptions subscriptions
+          ON subscriptions.installation_id = rules.installation_id
+        WHERE rules.enabled = 1 AND subscriptions.enabled = 1
+          AND (subscriptions.user_id = '' OR EXISTS (
+            SELECT 1 FROM account_sync a, json_each(a.snapshot_data, '$.reminders') r
+            WHERE a.user_id = subscriptions.user_id AND json_extract(r.value, '$.id') = rules.reminder_id
+              AND COALESCE(json_extract(r.value, '$.completed'), 0) = 0
+              AND json_extract(r.value, '$.repeat') IS NULL))
+      `
+    ).all(),
+    env.DB.prepare(`
+      SELECT subscriptions.*, rules.last_sent_key AS daily_last_sent_key,
+        rules.enabled AS daily_enabled
+      FROM salary_daily_push_rules rules
+      INNER JOIN salary_push_subscriptions subscriptions
+        ON subscriptions.installation_id = rules.installation_id
+      WHERE subscriptions.enabled = 1
+    `).all(),
+    env.DB.prepare(`SELECT * FROM reminder_snoozes WHERE active=1 AND next_at<=?
+      AND (mode='once' OR until_at>?)`).bind(new Date().toISOString(), new Date().toISOString()).all(),
+    env.DB.prepare(`${CYCLE_ACCOUNT_SELECT} WHERE json_extract(snapshot_data,'$.preferences.cycle.pushEnabled')=1`).all(),
+    env.DB.prepare(`${REPEAT_ACCOUNT_SELECT} WHERE ${REPEAT_ACCOUNT_FILTER}`).all()
+  ]);
+}
+
 export default {
   fetch: diagnosticPush,
   async scheduled(controller, env, ctx) {
-    const [salaryRecords, reminderRecords, dailyRecords, snoozes, cycleAccounts, repeatAccounts, clockoutAccounts] = await Promise.all([
-      env.DB.prepare(
-      `
-        SELECT
-          installation_id,
-          user_id,
-          endpoint,
-          p256dh,
-          auth,
-          salary_day,
-          lead_days,
-          reminder_hour,
-          timezone,
-          last_sent_key
-        FROM salary_push_subscriptions
-        WHERE enabled = 1
-      `
-      ).all(),
-      env.DB.prepare(
-        `
-          SELECT
-            rules.installation_id,
-            rules.reminder_id,
-            rules.title,
-            rules.category,
-            rules.reminder_date,
-            rules.lead_days,
-            rules.reminder_hour,
-            rules.last_sent_key,
-            subscriptions.endpoint,
-            subscriptions.p256dh,
-            subscriptions.auth,
-            subscriptions.timezone,
-            subscriptions.user_id
-          FROM reminder_push_rules rules
-          INNER JOIN salary_push_subscriptions subscriptions
-            ON subscriptions.installation_id = rules.installation_id
-          WHERE rules.enabled = 1 AND subscriptions.enabled = 1
-            AND (subscriptions.user_id = '' OR EXISTS (
-              SELECT 1 FROM account_sync a, json_each(a.snapshot_data, '$.reminders') r
-              WHERE a.user_id = subscriptions.user_id AND json_extract(r.value, '$.id') = rules.reminder_id
-                AND COALESCE(json_extract(r.value, '$.completed'), 0) = 0
-                AND json_extract(r.value, '$.repeat') IS NULL))
-        `
-      ).all(),
-      env.DB.prepare(`
-        SELECT subscriptions.*, rules.last_sent_key AS daily_last_sent_key,
-          rules.enabled AS daily_enabled
-        FROM salary_daily_push_rules rules
-        INNER JOIN salary_push_subscriptions subscriptions
-          ON subscriptions.installation_id = rules.installation_id
-        WHERE subscriptions.enabled = 1
-      `).all(),
-      env.DB.prepare(`SELECT * FROM reminder_snoozes WHERE active=1 AND next_at<=?
-        AND (mode='once' OR until_at>?)`).bind(new Date().toISOString(), new Date().toISOString()).all(),
-      env.DB.prepare(`${CYCLE_ACCOUNT_SELECT} WHERE json_extract(snapshot_data,'$.preferences.cycle.pushEnabled')=1`).all(),
-      env.DB.prepare(`${REPEAT_ACCOUNT_SELECT} WHERE ${REPEAT_ACCOUNT_FILTER}`).all(),
-      env.DB.prepare(`${CLOCKOUT_SELECT} WHERE json_extract(snapshot_data,'$.preferences.clockout.enabled')=1`).all()
+    // Route by the planned tick even when Cloudflare starts the invocation late.
+    const fullTick = !Number.isFinite(controller.scheduledTime) ||
+      new Date(controller.scheduledTime).getUTCMinutes() % 5 === 0;
+    const [clockoutAccounts, otherReminders] = await Promise.all([
+      env.DB.prepare(`${CLOCKOUT_SELECT} WHERE json_extract(snapshot_data,'$.preferences.clockout.enabled')=1`).all(),
+      fullTick ? readFiveMinuteReminders(env) : []
     ]);
+    const [salaryRecords, reminderRecords, dailyRecords, snoozes, cycleAccounts, repeatAccounts] = otherReminders;
 
     if (!salaryRecords?.results?.length && !reminderRecords?.results?.length && !dailyRecords?.results?.length && !snoozes?.results?.length && !cycleAccounts?.results?.length && !repeatAccounts?.results?.length && !clockoutAccounts?.results?.length) {
       return;
@@ -86,12 +96,12 @@ export default {
 
     const jobs = [
       ...(clockoutAccounts.results || []).map(entry => processClockoutAccount(entry, env)),
-      ...(salaryRecords.results || []).map((entry) => processSalaryEntry(entry, env)),
-      ...(reminderRecords.results || []).map((entry) => processReminderEntry(entry, env)),
-      ...(dailyRecords.results || []).map((entry) => processDailyCountdownEntry(entry, env)),
-      ...(snoozes.results || []).map((entry) => processSnoozeEntry(entry, env)),
-      ...(cycleAccounts.results || []).map((entry) => processCycleAccount(entry, env)),
-      ...(repeatAccounts.results || []).map((entry) => processRepeatAccount(entry, env))
+      ...(salaryRecords?.results || []).map((entry) => processSalaryEntry(entry, env)),
+      ...(reminderRecords?.results || []).map((entry) => processReminderEntry(entry, env)),
+      ...(dailyRecords?.results || []).map((entry) => processDailyCountdownEntry(entry, env)),
+      ...(snoozes?.results || []).map((entry) => processSnoozeEntry(entry, env)),
+      ...(cycleAccounts?.results || []).map((entry) => processCycleAccount(entry, env)),
+      ...(repeatAccounts?.results || []).map((entry) => processRepeatAccount(entry, env))
     ];
     ctx.waitUntil(Promise.all(jobs));
   }

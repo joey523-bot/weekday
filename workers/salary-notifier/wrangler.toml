@@ -4,10 +4,8 @@ compatibility_date = "2026-06-16"
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
-# Cloudflare Cron can be delayed or occasionally miss a single invocation.
-# Checking every five minutes lets the worker retry during the selected hour;
-# last_sent_key still guarantees one notification per reminder/cycle.
-crons = ["*/5 * * * *"]
+# Clock-out runs every minute; other reminders run on five-minute ticks.
+crons = ["* * * * *"]
 
 [[d1_databases]]
 binding = "DB"
