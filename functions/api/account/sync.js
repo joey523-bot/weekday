@@ -46,6 +46,7 @@ export async function onRequestPut(context) {
     if (!Object.hasOwn(snapshot.preferences || {}, 'clockout') && previous?.preferences?.clockout) {
       snapshot = {...snapshot,preferences:{...snapshot.preferences,clockout:previous.preferences.clockout}};
     }
+    snapshot = preserveEarnings(snapshot, previous);
     if (!isSnapshot(snapshot)) return badRequest("同步数据无效");
     const now = new Date().toISOString();
     const writes = await context.env.DB.batch([context.env.DB.prepare(
@@ -93,4 +94,13 @@ function parseSnapshot(value) {
   } catch {
     throw new Error("云端同步数据无效");
   }
+}
+
+// A client from before the income release serializes the clockout object
+// without earnings. Never let its ordinary punch erase a newer leave record.
+export function preserveEarnings(snapshot,previous) {
+  const old = previous?.preferences?.clockout?.earnings;
+  const clock = snapshot?.preferences?.clockout;
+  if (!old || !clock || Object.hasOwn(clock,'earnings')) return snapshot;
+  return {...snapshot,preferences:{...snapshot.preferences,clockout:{...clock,earnings:old}}};
 }

@@ -87,3 +87,41 @@ test('scheduled dispatcher sees account-enabled countdown even while all per-dev
  let pending;await worker.scheduled({},f.env,{waitUntil(p){pending=p;}});await pending;
  assert.equal(f.sent.filter(p=>p.tag==='salary-daily-2026-10-21').length,2);
 });
+test('older clockout clients keep income settings and leave when updating a punch',async t=>{
+  const f=fixture(t);
+  const s=(await(await onRequestGet({env:f.env,request:f.req(null,'GET')})).json()).snapshot;
+  const earnings={checkin:false,lunchStart:'12:00',lunchEnd:'13:30',leave:[
+    {id:'l',from:'2026-12-14',to:'2026-12-14',kind:'paid',mode:'all'}
+  ]};
+  const put=async snapshot=>{
+    const res=await onRequestPut({env:f.env,request:f.req({baseRevision:f.revision(),snapshot},'PUT')});
+    assert.equal(res.status,200);
+  };
+  s.preferences.clockout={enabled:true,earnings};await put(s);
+  s.preferences.clockout={enabled:true,records:{'2026-12-15':'09:20'}};await put(s);
+  assert.deepEqual(f.snap().preferences.clockout.earnings,earnings);
+  assert.equal(f.snap().preferences.clockout.records['2026-12-15'],'09:20');
+  s.preferences.clockout.earnings={...earnings,leave:[]};await put(s);
+  assert.deepEqual(f.snap().preferences.clockout.earnings.leave,[]);
+});
+
+test('check-in and clock-out claims coexist, one per device, with live recheck',async t=>{
+  const f=fixture(t);
+  const {processClockoutAccount,CLOCKOUT_SELECT}=await import('../workers/salary-notifier/src/clockout.js');
+  const date='2026-12-14';
+  const record=()=>f.db.prepare(CLOCKOUT_SELECT).get();
+  const set=c=>f.db.prepare('UPDATE account_sync SET snapshot_data=?').run(JSON.stringify({preferences:{clockout:c}}));
+  const morning=new Date(date+'T10:00:20+08:00');
+  const out=new Date(date+'T16:30:00+08:00');
+  const clock={enabled:true,earnings:{leave:[{id:'a',from:date,to:date,mode:'end',minutes:120,kind:'paid'}]}};
+  set(clock);const stale=record();set({...clock,earnings:{checkin:false}});
+  await processClockoutAccount(stale,f.env,morning);
+  assert.equal(f.sent.length,0);
+  set(clock);
+  for(let i=0;i<2;i++)await processClockoutAccount(record(),f.env,morning);
+  assert.equal(f.sent.length,2);assert.ok(f.sent.every(s=>s.tag==='checkin-'+date));
+  set({...clock,records:{[date]:'09:30'}});
+  for(let i=0;i<2;i++)await processClockoutAccount(record(),f.env,out);
+  assert.equal(f.sent.length,4);assert.ok(f.sent.slice(2).every(s=>s.tag==='clockout-'+date));
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM clockout_deliveries WHERE status='sent'").get().n,4);
+});
