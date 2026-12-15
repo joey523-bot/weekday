@@ -3,7 +3,7 @@ import { clockoutFor, clockDate, timeText } from '../../../scripts/utils/clockou
 export const CLOCKOUT_SELECT = `SELECT user_id, revision, json_extract(snapshot_data,'$.preferences.clockout') AS clockout FROM account_sync`;
 // Keep existing clock-out keys. Clock-ins use a separate key in the same
 // TEXT column so the per-device claim cannot suppress that evening's reminder.
-export function attendanceCandidate(record, now=new Date()) {
+function attendanceForTick(record, now, includeUpcoming) {
   if (!record?.clockout) return null;
   let raw;
   try { raw=typeof record.clockout==='string'?JSON.parse(record.clockout):record.clockout; }
@@ -11,8 +11,9 @@ export function attendanceCandidate(record, now=new Date()) {
   if (!raw || raw.enabled===false) return null;
   const date=clockDate(now);
   const result=clockoutFor(raw,date,now);
-  if (result.status==='due' && raw.pushEnabled!==false &&
-      now.getTime()-Date.parse(result.dueAt)<3600000) {
+  const due = result.status === 'due' && now.getTime() - Date.parse(result.dueAt) < 3600000;
+  const upcoming = includeUpcoming && result.status === 'countdown' && result.remaining === 1;
+  if (raw.pushEnabled !== false && (due || upcoming)) {
     return {...result,date,key:date};
   }
   if (raw.earnings?.checkin===false || result.status!=='missing' || result.check==null) return null;
@@ -22,13 +23,27 @@ export function attendanceCandidate(record, now=new Date()) {
   return {date,dueAt,key:'checkin:'+date,checkin:true};
 }
 
+export function attendanceCandidate(record, now = new Date()) {
+  return attendanceForTick(record, now, false);
+}
+
 export function clockoutCandidate(record,now=new Date()) {
   const result=attendanceCandidate(record,now);
   return result?.checkin?null:result;
 }
 
 export async function processClockoutAccount(record,env,now=new Date()) {
- const candidate=attendanceCandidate(record,now);if(!candidate)return;
+ const candidate = attendanceForTick(record, now, true);
+ if (!candidate) return;
+ if (candidate.status === 'countdown') {
+   // Only this account waits. Reserve nothing until the updated plan is due.
+   const delay = Date.parse(candidate.dueAt) - Date.now();
+   if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+   record = await env.DB.prepare(`${CLOCKOUT_SELECT} WHERE user_id=?`).bind(record.user_id).first();
+   now = new Date();
+   const current = clockoutCandidate(record, now);
+   if (!current || current.dueAt !== candidate.dueAt) return;
+ }
  const devices=await env.DB.prepare(`SELECT * FROM salary_push_subscriptions WHERE user_id=? AND enabled=1 AND permission='granted'`).bind(record.user_id).all();
  for(const device of devices.results||[]) {
   const claim=await env.DB.prepare(`INSERT OR IGNORE INTO clockout_deliveries(user_id,installation_id,day,status,attempted_at)

@@ -125,3 +125,85 @@ test('check-in and clock-out claims coexist, one per device, with live recheck',
   assert.equal(f.sent.length,4);assert.ok(f.sent.slice(2).every(s=>s.tag==='clockout-'+date));
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM clockout_deliveries WHERE status='sent'").get().n,4);
 });
+
+function clockoutSchedule(t) {
+  const f = fixture(t);
+  const date = '2026-12-14';
+  const due = Date.parse(date + 'T18:16:00+08:00');
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: due - 21000});
+  t.mock.method(webpush, 'setVapidDetails', () => {});
+  function update(changes = {}) {
+    const clockout = {enabled: true, records: {[date]: '09:16'}, ...changes};
+    f.db.prepare("UPDATE account_sync SET revision=revision+1, snapshot_data=? WHERE user_id='u'")
+      .run(JSON.stringify({preferences: {clockout}}));
+  }
+  update();
+  // Return the scheduled job separately so the test can edit the plan during the wait.
+  async function schedule() {
+    let job;
+    const scheduledTime = Math.floor(Date.now() / 60000) * 60000;
+    await worker.scheduled({scheduledTime}, f.env, {waitUntil(promise) { job = promise; }});
+    return {job};
+  }
+  const claims = () => f.db.prepare('SELECT attempted_at, status FROM clockout_deliveries').all();
+  return {...f, date, due, update, schedule, claims};
+}
+
+test('18:15:39 tick waits until 18:16, reloads the revision and deduplicates overlapping ticks', async t => {
+  const f = clockoutSchedule(t);
+  const first = await f.schedule();
+  const overlap = await f.schedule();
+  f.update({pushEnabled: true});
+  t.mock.timers.tick(20999);
+  assert.deepEqual(f.claims(), []);
+  assert.equal(f.sent.length, 0);
+  t.mock.timers.tick(1);
+  await Promise.all([first.job, overlap.job]);
+  assert.equal(f.sent.length, 2);
+  assert.equal(new Set(f.sent.map(s => s.endpoint)).size, 2);
+  assert.ok(f.sent.every(s => s.tag === 'clockout-' + f.date && s.body.includes('18:16')));
+  assert.equal(f.claims().length, 2);
+  assert.ok(f.claims().every(c => c.attempted_at === new Date(f.due).toISOString() && c.status === 'sent'));
+  t.mock.timers.tick(39000);
+  await (await f.schedule()).job;
+  assert.equal(f.sent.length, 2);
+});
+
+test('a rescheduled departure cancels the old wait and is sent at the new time', async t => {
+  const f = clockoutSchedule(t);
+  const first = await f.schedule();
+  f.update({records: {[f.date]: '09:17'}});
+  t.mock.timers.tick(21000);
+  await first.job;
+  assert.deepEqual(f.claims(), []);
+  const next = await f.schedule();
+  t.mock.timers.tick(60000);
+  await next.job;
+  assert.equal(f.sent.length, 2);
+  assert.ok(f.sent.every(s => s.body.includes('18:17')));
+});
+
+test('disabling push, removing the punch or adding leave while waiting cancels delivery', async t => {
+  const f = clockoutSchedule(t);
+  const leave = [{id: 'day', from: f.date, to: f.date, mode: 'all', kind: 'paid'}];
+  for (const change of [{pushEnabled: false}, {enabled: false}, {records: {}}, {earnings: {leave}}]) {
+    f.update();
+    t.mock.timers.setTime(f.due - 21000);
+    const pending = await f.schedule();
+    f.update(change);
+    t.mock.timers.tick(21000);
+    await pending.job;
+    assert.deepEqual(f.claims(), []);
+    assert.equal(f.sent.length, 0);
+  }
+});
+
+test('more than a minute away skips waiting and a missed pre-check still delivers on the due tick', async t => {
+  const f = clockoutSchedule(t);
+  t.mock.timers.setTime(f.due - 60001);
+  await (await f.schedule()).job;
+  assert.deepEqual(f.claims(), []);
+  t.mock.timers.setTime(f.due + 39000);
+  await (await f.schedule()).job;
+  assert.equal(f.sent.length, 2);
+});
