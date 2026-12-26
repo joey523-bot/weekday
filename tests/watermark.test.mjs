@@ -160,16 +160,35 @@ test("watermark API processes image ephemerally in memory with no-store headers 
   }
 });
 
-test("watermark API supports Aliyun DashScope qwen-image-edit with watermark=false and zero DB writes", async () => {
+test("watermark API runs 2-stage Qwen3-VL analysis + qwen-image-2.0-pro edit with zero DB writes", async () => {
   const db = makeFakeSessionDB({ validToken: true, phone: "13800138000" });
   const originalFetch = global.fetch;
   const fakeOutBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 9]);
 
+  let vlCalled = false;
   let capturedUrl = "";
   let capturedAuth = "";
   let capturedPayload = null;
   global.fetch = async (url, init) => {
     const s = String(url);
+    if (s.includes("/compatible-mode/v1/chat/completions")) {
+      vlCalled = true;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  watermarks: ["抖音号：9349DNF"],
+                  keep_texts: ["上辈子作恶多端", "这辈子早起上班"]
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
     if (s.includes("/multimodal-generation/generation")) {
       capturedUrl = s;
       capturedAuth = init.headers.Authorization;
@@ -209,7 +228,7 @@ test("watermark API supports Aliyun DashScope qwen-image-edit with watermark=fal
     assert.equal(statusJson.provider, "dashscope");
 
     const resp = await onRequestPost({
-      request: new Request("https://test.local/api/watermark/remove?mode=meme&hint=保留原字幕", {
+      request: new Request("https://test.local/api/watermark/remove?mode=meme", {
         method: "POST",
         headers: { Cookie: VALID_COOKIE, "Content-Type": "image/jpeg" },
         body: new Uint8Array([255, 216, 255, 224])
@@ -218,6 +237,7 @@ test("watermark API supports Aliyun DashScope qwen-image-edit with watermark=fal
     });
 
     assert.equal(resp.status, 200);
+    assert.equal(vlCalled, true);
     assert.equal(resp.headers.get("Content-Type"), "image/png");
     assert.match(resp.headers.get("Cache-Control") || "", /no-store/);
     assert.deepEqual(new Uint8Array(await resp.arrayBuffer()), fakeOutBytes);
@@ -227,7 +247,8 @@ test("watermark API supports Aliyun DashScope qwen-image-edit with watermark=fal
     assert.equal(capturedPayload.parameters.watermark, false);
     assert.equal(capturedPayload.parameters.prompt_extend, false);
     assert.match(capturedPayload.input.messages[0].content[0].image, /^data:image\/jpeg;base64,/);
-    assert.match(capturedPayload.input.messages[0].content[1].text, /保留原字幕/);
+    assert.match(capturedPayload.input.messages[0].content[1].text, /抖音号：9349DNF/);
+    assert.match(capturedPayload.input.messages[0].content[1].text, /这辈子早起上班/);
     assert.equal(db.writeQueries, 0);
   } finally {
     global.fetch = originalFetch;

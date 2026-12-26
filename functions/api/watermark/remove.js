@@ -4,6 +4,7 @@ import { badRequest, json } from "../../_utils/http.js";
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 const DEFAULT_DASHSCOPE_BASE = "https://dashscope.aliyuncs.com";
 const DEFAULT_DASHSCOPE_MODEL = "qwen-image-2.0-pro";
+const DEFAULT_DASHSCOPE_VL_MODEL = "qwen3-vl-plus";
 const DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-image";
 
@@ -16,14 +17,17 @@ const GEMINI_PROMPTS = {
     "Cleanly remove all watermarks, logos, captions, and overlaid text from this image, seamlessly reconstructing the original clean photo background behind them without changing the subject, framing, or colors."
 };
 
-const DASHSCOPE_PROMPTS = {
+const DASHSCOPE_FALLBACK_PROMPTS = {
   meme:
-    "仅去除图片中的平台水印、音符图标、抖音号、小红书号、微博角标、@账号ID等叠加水印。务必完整保留原图中的所有表情包配文、字幕和原有中文/英文文字，如水印遮挡了原文字请准确补全笔画并保持原字体、字号、颜色与位置完全一致，自然还原被遮挡的背景，其余画面、构图和比例保持完全不变。",
+    "仅去除图片中的平台水印、音符图标、抖音号、小红书号、微博角标、@账号ID等叠加水印。务必完整保留原图中的所有表情包配文、字幕和原有文字，如水印遮挡了原文字请自然补全笔画并保持原字体一致，自然修复被遮挡的背景，其余画面、构图和色调保持完全不变。",
   corner:
     "干净去除图片角落或边缘的平台水印、角标、时间戳和账号文字，自然修复被遮挡处的背景纹理，图片主体、人物、色彩、文字内容和构图保持完全不变。",
   all:
     "干净去除图片中的所有水印、平台图标、字幕和叠加文字，自然无缝还原干净的原始画面背景，保持主体内容、构图与色调不变。"
 };
+
+const VL_ANALYSIS_PROMPT =
+  '仔细观察这张图片，区分两类元素：1）需要去除的平台水印（如抖音音符图标、抖音号、小红书号、微博角标、快手、B站、知乎、@账号、时间戳、平台logo等）；2）原图本身必须完整保留的配文/字幕/正文字样。只输出严格JSON，不要markdown代码块：{"watermarks":["精确写出水印位置与文字"],"keep_texts":["逐字精确列出原图里必须保留的每一行配文/字幕，如果水印遮挡了部分笔画请结合语境补全完整原句"]}';
 
 const PRIVATE_NO_STORE = {
   "Cache-Control": "no-store, private, max-age=0",
@@ -46,38 +50,25 @@ function resolveProvider(env) {
   const dashscopeKey = String(env?.DASHSCOPE_API_KEY || "").trim();
   const geminiKey = String(env?.GEMINI_API_KEY || "").trim();
 
-  if (explicit === "dashscope" && dashscopeKey) {
-    return {
-      provider: "dashscope",
-      apiKey: dashscopeKey,
-      model: String(env?.DASHSCOPE_MODEL || DEFAULT_DASHSCOPE_MODEL).trim() || DEFAULT_DASHSCOPE_MODEL,
-      baseUrl: String(env?.DASHSCOPE_BASE_URL || DEFAULT_DASHSCOPE_BASE).trim().replace(/\/+$/, "")
-    };
-  }
-  if (explicit === "gemini" && geminiKey) {
-    return {
-      provider: "gemini",
-      apiKey: geminiKey,
-      model: String(env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL,
-      baseUrl: String(env?.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE).trim().replace(/\/+$/, "")
-    };
-  }
-  if (dashscopeKey) {
-    return {
-      provider: "dashscope",
-      apiKey: dashscopeKey,
-      model: String(env?.DASHSCOPE_MODEL || DEFAULT_DASHSCOPE_MODEL).trim() || DEFAULT_DASHSCOPE_MODEL,
-      baseUrl: String(env?.DASHSCOPE_BASE_URL || DEFAULT_DASHSCOPE_BASE).trim().replace(/\/+$/, "")
-    };
-  }
-  if (geminiKey) {
-    return {
-      provider: "gemini",
-      apiKey: geminiKey,
-      model: String(env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL,
-      baseUrl: String(env?.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE).trim().replace(/\/+$/, "")
-    };
-  }
+  const makeDashscope = () => ({
+    provider: "dashscope",
+    apiKey: dashscopeKey,
+    model: String(env?.DASHSCOPE_MODEL || DEFAULT_DASHSCOPE_MODEL).trim() || DEFAULT_DASHSCOPE_MODEL,
+    vlModel: String(env?.DASHSCOPE_VL_MODEL || DEFAULT_DASHSCOPE_VL_MODEL).trim() || DEFAULT_DASHSCOPE_VL_MODEL,
+    baseUrl: String(env?.DASHSCOPE_BASE_URL || DEFAULT_DASHSCOPE_BASE).trim().replace(/\/+$/, "")
+  });
+
+  const makeGemini = () => ({
+    provider: "gemini",
+    apiKey: geminiKey,
+    model: String(env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL,
+    baseUrl: String(env?.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE).trim().replace(/\/+$/, "")
+  });
+
+  if (explicit === "dashscope" && dashscopeKey) return makeDashscope();
+  if (explicit === "gemini" && geminiKey) return makeGemini();
+  if (dashscopeKey) return makeDashscope();
+  if (geminiKey) return makeGemini();
   return null;
 }
 
@@ -100,8 +91,82 @@ function base64ToUint8Array(base64) {
   return bytes;
 }
 
-async function runDashscopeEdit({ apiKey, model, baseUrl, mimeType, base64, mode, hint }) {
-  const prompt = hint ? `${DASHSCOPE_PROMPTS[mode]} 补充要求：${hint}` : DASHSCOPE_PROMPTS[mode];
+async function analyzeWatermarkWithVL({ apiKey, vlModel, baseUrl, mimeType, base64 }) {
+  try {
+    const endpoint = `${baseUrl}/compatible-mode/v1/chat/completions`;
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: vlModel,
+        temperature: 0.1,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64}` } },
+              { type: "text", text: VL_ANALYSIS_PROMPT }
+            ]
+          }
+        ]
+      })
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => null);
+    const raw = String(data?.choices?.[0]?.message?.content || "")
+      .trim()
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```$/i, "")
+      .trim();
+    if (!raw) return null;
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    const parsed = JSON.parse(raw.slice(start, end + 1));
+    const watermarks = Array.isArray(parsed?.watermarks)
+      ? parsed.watermarks.map((v) => String(v || "").trim()).filter(Boolean)
+      : [];
+    const keepTexts = Array.isArray(parsed?.keep_texts)
+      ? parsed.keep_texts.map((v) => String(v || "").trim()).filter(Boolean)
+      : [];
+    return { watermarks, keepTexts };
+  } catch {
+    return null;
+  }
+}
+
+function buildDashscopePrompt({ mode, hint, analysis }) {
+  if (mode === "all") {
+    return hint ? `${DASHSCOPE_FALLBACK_PROMPTS.all} 补充要求：${hint}` : DASHSCOPE_FALLBACK_PROMPTS.all;
+  }
+  if (!analysis || (!analysis.watermarks.length && !analysis.keepTexts.length)) {
+    return hint ? `${DASHSCOPE_FALLBACK_PROMPTS[mode]} 补充要求：${hint}` : DASHSCOPE_FALLBACK_PROMPTS[mode];
+  }
+
+  const wmDesc = analysis.watermarks.length
+    ? analysis.watermarks.join("、")
+    : "所有平台水印、角标、图标和账号文字";
+  let prompt = `仅精准去除图片中的以下水印：${wmDesc}。`;
+  if (analysis.keepTexts.length > 0) {
+    prompt += `必须完整、逐字准确保留原图中的所有配文/字幕，绝对不要改动、删减或写错任何一个字，原图必须保留的全部文字依次为：${analysis.keepTexts
+      .map((t) => `“${t}”`)
+      .join("、")}。若水印遮挡了上述文字的部分笔画，请按原字体、字号、颜色与位置完整补全。`;
+  }
+  prompt += "自然修复被水印遮挡的背景，其余画面、人物、动物、色彩、边框和构图保持完全不变。";
+  if (hint) prompt += `补充要求：${hint}`;
+  return prompt;
+}
+
+async function runDashscopeEdit({ apiKey, model, vlModel, baseUrl, mimeType, base64, mode, hint }) {
+  const analysis =
+    mode === "all"
+      ? null
+      : await analyzeWatermarkWithVL({ apiKey, vlModel, baseUrl, mimeType, base64 });
+  const prompt = buildDashscopePrompt({ mode, hint, analysis });
   const endpoint = `${baseUrl}/api/v1/services/aigc/multimodal-generation/generation`;
 
   let upstreamResp;
@@ -136,7 +201,7 @@ async function runDashscopeEdit({ apiKey, model, baseUrl, mimeType, base64, mode
     upstreamData = await upstreamResp.json().catch(() => null);
   } catch {
     return json(
-      { error: "图像清理服务暂时不可用，请稍后重试。" },
+      { error: "图片处理服务暂时不可用，请稍后重试。" },
       { status: 502, headers: PRIVATE_NO_STORE }
     );
   }
@@ -145,7 +210,7 @@ async function runDashscopeEdit({ apiKey, model, baseUrl, mimeType, base64, mode
     const upstreamMsg = upstreamData?.message || upstreamData?.code || `上游返回 ${upstreamResp.status}`;
     const status = upstreamResp.status === 429 ? 429 : 502;
     return json(
-      { error: status === 429 ? "当前请求较多，请稍后再试。" : `去水印失败：${upstreamMsg}` },
+      { error: status === 429 ? "当前请求较多，请稍后再试。" : `处理失败：${upstreamMsg}` },
       { status, headers: PRIVATE_NO_STORE }
     );
   }
@@ -233,7 +298,7 @@ async function runGeminiEdit({ apiKey, model, baseUrl, mimeType, base64, mode, h
     upstreamData = await upstreamResp.json().catch(() => null);
   } catch {
     return json(
-      { error: "图像清理服务暂时不可用，请稍后重试。" },
+      { error: "图片处理服务暂时不可用，请稍后重试。" },
       { status: 502, headers: PRIVATE_NO_STORE }
     );
   }
@@ -242,7 +307,7 @@ async function runGeminiEdit({ apiKey, model, baseUrl, mimeType, base64, mode, h
     const upstreamMsg = upstreamData?.error?.message || `上游返回 ${upstreamResp.status}`;
     const status = upstreamResp.status === 429 ? 429 : 502;
     return json(
-      { error: status === 429 ? "当前请求较多，请稍后再试。" : `去水印失败：${upstreamMsg}` },
+      { error: status === 429 ? "当前请求较多，请稍后再试。" : `处理失败：${upstreamMsg}` },
       { status, headers: PRIVATE_NO_STORE }
     );
   }
