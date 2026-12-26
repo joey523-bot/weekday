@@ -205,7 +205,7 @@ Cloudflare Pages 环境变量（仅在使用「自动清理」时需要配置，
 
 - **方式一：阿里云百炼（推荐，国内可用，支持支付宝/微信按量计费）**
   - `DASHSCOPE_API_KEY`（必填，Secret）：阿里云百炼（DashScope）API Key（`sk-...`）。
-  - `DASHSCOPE_MODEL`（可选）：默认 `qwen-image-edit`（也可填 `qwen-image-2.0-pro` / `qwen-image-3.0-pro`）。
+  - `DASHSCOPE_MODEL`（可选）：默认 `qwen-image-2.0-pro`（也可按需填其他千问图像编辑模型）。
   - `DASHSCOPE_BASE_URL`（可选）：默认 `https://dashscope.aliyuncs.com`（若使用专属业务空间域名可在此覆盖）。
 - **方式二：Google Gemini**
   - `GEMINI_API_KEY`（必填，Secret）：Google AI Studio API Key。

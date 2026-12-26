@@ -1,4 +1,4 @@
-const APP_VERSION = "20261226.watermark.1";
+const APP_VERSION = "20261226.watermark.2";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",

@@ -3,7 +3,7 @@ import { badRequest, json } from "../../_utils/http.js";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 const DEFAULT_DASHSCOPE_BASE = "https://dashscope.aliyuncs.com";
-const DEFAULT_DASHSCOPE_MODEL = "qwen-image-edit";
+const DEFAULT_DASHSCOPE_MODEL = "qwen-image-2.0-pro";
 const DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-image";
 
@@ -18,11 +18,11 @@ const GEMINI_PROMPTS = {
 
 const DASHSCOPE_PROMPTS = {
   meme:
-    "仅去除图片中的平台水印、角标、抖音/小红书/微博图标与账号ID（如“抖音号：xxx”“小红书号”等）。务必完整保留原图中的表情包配文、字幕和原有文字，如水印遮挡了原文字请自然补全笔画并保持原字体风格一致，平滑还原被遮挡的背景，其余画面、构图和色调保持完全不变。",
+    "仅去除图片中的平台水印、音符图标、抖音号、小红书号、微博角标、@账号ID等叠加水印。务必完整保留原图中的所有表情包配文、字幕和原有中文/英文文字，如水印遮挡了原文字请准确补全笔画并保持原字体、字号、颜色与位置完全一致，自然还原被遮挡的背景，其余画面、构图和比例保持完全不变。",
   corner:
-    "干净去除图片角落或边缘的水印、平台标识、时间戳和账号文字，自然修复水印遮挡处的背景纹理，图片主体、人物、色彩和构图保持完全不变。",
+    "干净去除图片角落或边缘的平台水印、角标、时间戳和账号文字，自然修复被遮挡处的背景纹理，图片主体、人物、色彩、文字内容和构图保持完全不变。",
   all:
-    "干净去除图片中的所有水印、图标、字幕和叠加文字，自然无缝还原干净的原始画面背景，保持主体内容、构图与色调不变。"
+    "干净去除图片中的所有水印、平台图标、字幕和叠加文字，自然无缝还原干净的原始画面背景，保持主体内容、构图与色调不变。"
 };
 
 const PRIVATE_NO_STORE = {
@@ -145,7 +145,7 @@ async function runDashscopeEdit({ apiKey, model, baseUrl, mimeType, base64, mode
     const upstreamMsg = upstreamData?.message || upstreamData?.code || `上游返回 ${upstreamResp.status}`;
     const status = upstreamResp.status === 429 ? 429 : 502;
     return json(
-      { error: status === 429 ? "当前请求较多，请稍后再试。" : `自动清理失败：${upstreamMsg}` },
+      { error: status === 429 ? "当前请求较多，请稍后再试。" : `去水印失败：${upstreamMsg}` },
       { status, headers: PRIVATE_NO_STORE }
     );
   }
@@ -242,7 +242,7 @@ async function runGeminiEdit({ apiKey, model, baseUrl, mimeType, base64, mode, h
     const upstreamMsg = upstreamData?.error?.message || `上游返回 ${upstreamResp.status}`;
     const status = upstreamResp.status === 429 ? 429 : 502;
     return json(
-      { error: status === 429 ? "当前请求较多，请稍后再试。" : `自动清理失败：${upstreamMsg}` },
+      { error: status === 429 ? "当前请求较多，请稍后再试。" : `去水印失败：${upstreamMsg}` },
       { status, headers: PRIVATE_NO_STORE }
     );
   }
@@ -290,7 +290,7 @@ export async function onRequestPost(context) {
 
   if (!isAllowedUser(context.env, auth.session.phone)) {
     return json(
-      { error: "当前账号暂未开启自动清理，可先使用「本地涂抹」。" },
+      { error: "当前账号暂未开启图片去水印权限。" },
       { status: 403, headers: PRIVATE_NO_STORE }
     );
   }
@@ -298,7 +298,7 @@ export async function onRequestPost(context) {
   const resolved = resolveProvider(context.env);
   if (!resolved) {
     return json(
-      { error: "自动清理服务暂未开启，可先使用「本地涂抹」。" },
+      { error: "图片去水印服务暂未开启，请稍后再试。" },
       { status: 503, headers: PRIVATE_NO_STORE }
     );
   }

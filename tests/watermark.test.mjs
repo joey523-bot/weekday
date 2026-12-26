@@ -223,7 +223,7 @@ test("watermark API supports Aliyun DashScope qwen-image-edit with watermark=fal
     assert.deepEqual(new Uint8Array(await resp.arrayBuffer()), fakeOutBytes);
     assert.match(capturedUrl, /dashscope\.aliyuncs\.com\/api\/v1\/services\/aigc\/multimodal-generation\/generation/);
     assert.equal(capturedAuth, "Bearer sk-test-aliyun");
-    assert.equal(capturedPayload.model, "qwen-image-edit");
+    assert.equal(capturedPayload.model, "qwen-image-2.0-pro");
     assert.equal(capturedPayload.parameters.watermark, false);
     assert.equal(capturedPayload.parameters.prompt_extend, false);
     assert.match(capturedPayload.input.messages[0].content[0].image, /^data:image\/jpeg;base64,/);
@@ -246,6 +246,6 @@ test("watermark API reports 503 clearly when no provider API key is configured",
   });
   assert.equal(resp.status, 503);
   const body = await resp.json();
-  assert.match(body.error, /本地涂抹/);
+  assert.match(body.error, /暂未开启/);
   assert.equal(db.writeQueries, 0);
 });
