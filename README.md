@@ -194,23 +194,28 @@ git push origin main
 
 本地测试：`node --test tests/*.test.mjs`（Node 24，recovery测试使用内存SQLite）；`tests/recovery-browser.mjs`为虚构账号模拟接口交互测试。部署需要单独授权；生产D1迁移、管理员ID绑定、Secret配置、Pages部署及真机验收均尚未执行。密钥轮换使未消费恢复码不可解密，需要清理待处理申请后重新申请；不得打印恢复码或密钥到日志。
 
-## 图片去水印（临时隐私处理・不落库）
+## 图片处理（临时隐私处理・不落库）
 
-在「我的」中新增 **图片去水印** 入口，面向多用户场景设计为**全程不保存、关闭即清除、其他用户完全不可见**：
+在「我的」中提供统一入口 **图片处理**，面向多用户场景设计为**全程不保存、关闭即清除、其他用户完全不可见**，包含四大场景：
 
-- **本地涂抹（免费）**：100% 在当前设备的浏览器 Canvas 中完成多尺度局部修复，图片不离开本机，无需联网与 API 费用。
-- **AI 智能去水印（`POST /api/watermark/remove`）**：复用现有会话鉴权（`requireSession`），仅在 Cloudflare Pages Functions 内存中调用图像编辑模型并直接返回处理结果，不写入 D1、R2、KV 或缓存（`Cache-Control: no-store, private`）。关闭弹窗立即清空画布与临时 Blob URL。
+- **去水印**：选图后自动识别并去除抖音/小红书/微博等平台水印，逐字保留原图配文。
+- **消路人 / 杂物**：轻点照片红点标记要去掉的人物或杂物（不标则自动消背景路人）；红点引导图仅用于视觉识别阶段定位，真正出图时传入干净原图，避免误删与红点残留。
+- **证件照处理**：支持换蓝/白/红底及点标去小瑕疵，强约束保持人物五官、发型与神态不变。
+- **自由修图**：一句话改图，支持结果页「继续修这张」连续多轮微调。
 
-Cloudflare Pages 环境变量（仅在使用「自动清理」时需要配置，阿里云百炼与 Gemini 二选一即可）：
+接口为 `POST /api/image/edit`，复用现有会话鉴权（`requireSession`），全程纯内存处理且响应头强制 `Cache-Control: no-store, private`，不写入 D1、R2、KV 或本地存储。
 
-- **方式一：阿里云百炼（推荐，国内可用，支持支付宝/微信按量计费）**
-  - `DASHSCOPE_API_KEY`（必填，Secret）：阿里云百炼（DashScope）API Key（`sk-...`）。
-  - `DASHSCOPE_MODEL`（可选）：默认 `qwen-image-2.0-pro`（也可按需填其他千问图像编辑模型）。
-  - `DASHSCOPE_BASE_URL`（可选）：默认 `https://dashscope.aliyuncs.com`（若使用专属业务空间域名可在此覆盖）。
+Cloudflare Pages 环境变量（阿里云百炼与 Gemini 二选一即可）：
+
+- **方式一：阿里云百炼（推荐）**
+  - `DASHSCOPE_API_KEY`（必填，Secret）：阿里云百炼 API Key（`sk-...`）。
+  - `DASHSCOPE_MODEL`（可选）：默认 `qwen-image-2.0-pro`。
+  - `DASHSCOPE_VL_MODEL`（可选）：默认 `qwen3-vl-plus`（用于第一阶段精准识别文字/标记目标）。
+  - `DASHSCOPE_BASE_URL`（可选）：默认 `https://dashscope.aliyuncs.com`。
 - **方式二：Google Gemini**
   - `GEMINI_API_KEY`（必填，Secret）：Google AI Studio API Key。
   - `GEMINI_MODEL`（可选）：默认 `gemini-2.5-flash-image`。
-  - `GEMINI_BASE_URL`（可选）：默认 `https://generativelanguage.googleapis.com`（可填自定义中转地址）。
+  - `GEMINI_BASE_URL`（可选）：默认 `https://generativelanguage.googleapis.com`。
 - **通用可选配置**
-  - `WATERMARK_PROVIDER`（可选）：同时配置了两个 Key 时可显式指定 `dashscope` 或 `gemini`；未指定时优先使用阿里云百炼。
-  - `WATERMARK_ALLOWED_PHONES`（可选）：逗号分隔的手机号白名单；不配置则所有已登录账号均可使用自动清理，配置后仅白名单账号可调用（其他账号仍可免费使用本地涂抹）。
+  - `IMAGE_EDIT_PROVIDER` / `WATERMARK_PROVIDER`（可选）：显式指定 `dashscope` 或 `gemini`。
+  - `IMAGE_EDIT_ALLOWED_PHONES` / `WATERMARK_ALLOWED_PHONES`（可选）：逗号分隔的手机号白名单；不配置则所有已登录账号均可使用。

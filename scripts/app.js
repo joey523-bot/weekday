@@ -1,7 +1,7 @@
 import { chooseLogout, retainedAccountMatches } from "./views/logout.js";
 import { setupRecovery } from "./views/recovery.js";
 import { setupClockout } from "./views/clockout.js";
-import { setupWatermark } from "./views/watermark.js";
+import { setupImageStudio } from "./views/image-studio.js";
 import { updateClockout } from "./state.js";
 let clockoutUI;
 import { bindRepeatSettings, repeatStatusLabel, displayReminder, nextReminderLabel, isRepeatInactive, hasMultipleTimes } from "./views/repeat.js";
@@ -143,7 +143,7 @@ async function startApplication(root) {
   setupRecovery(root);
   setupLifestyle(root);
   clockoutUI=setupClockout(root,{getState,save:updateClockout,sync:flushAccountSync});
-  setupWatermark(root);
+  setupImageStudio(root);
 
   const refs = createRefs(document);
   const state = getState();
