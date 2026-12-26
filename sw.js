@@ -1,4 +1,4 @@
-const APP_VERSION = "20261207.desktop.2";
+const APP_VERSION = "20261226.watermark.1";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
@@ -6,7 +6,10 @@ const STATIC_ASSETS = [
   "./manifest.webmanifest",
   "./styles/main.css",
   "./styles/desktop.css",
+  "./styles/watermark.css",
   "./scripts/views/desktop.js",
+  "./scripts/utils/watermark.js",
+  "./scripts/views/watermark.js",
   "./scripts/services/botanical.js",
   "./styles/lifestyle.css",
   "./styles/repeat.css",

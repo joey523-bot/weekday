@@ -193,3 +193,24 @@ git push origin main
 申请时生成128位随机恢复码，AES-GCM加密保存，校验用SHA256；仅管理员已登录且通过服务端白名单才能发放/读取，发放时开始15分钟计时。重复申请合并，重复查看不续期，待处理申请7天后失效。管理员通过已有联系渠道核验身份再勾选发放；应用不代替人工身份核验。错误及成功响应不暴露账号是否存在。按IP/手机号分别限制每15分钟30/10次请求。重设通过D1事务一次性消费、更新密码并撤销全部旧会话，业务数据保留。
 
 本地测试：`node --test tests/*.test.mjs`（Node 24，recovery测试使用内存SQLite）；`tests/recovery-browser.mjs`为虚构账号模拟接口交互测试。部署需要单独授权；生产D1迁移、管理员ID绑定、Secret配置、Pages部署及真机验收均尚未执行。密钥轮换使未消费恢复码不可解密，需要清理待处理申请后重新申请；不得打印恢复码或密钥到日志。
+
+## 图片去水印（临时隐私处理・不落库）
+
+在「我的」中新增 **图片去水印** 入口，面向多用户场景设计为**全程不保存、关闭即清除、其他用户完全不可见**：
+
+- **本地涂抹（免费）**：100% 在当前设备的浏览器 Canvas 中完成多尺度局部修复，图片不离开本机，无需联网与 API 费用。
+- **AI 智能去水印（`POST /api/watermark/remove`）**：复用现有会话鉴权（`requireSession`），仅在 Cloudflare Pages Functions 内存中调用图像编辑模型并直接返回处理结果，不写入 D1、R2、KV 或缓存（`Cache-Control: no-store, private`）。关闭弹窗立即清空画布与临时 Blob URL。
+
+Cloudflare Pages 环境变量（仅在使用「自动清理」时需要配置，阿里云百炼与 Gemini 二选一即可）：
+
+- **方式一：阿里云百炼（推荐，国内可用，支持支付宝/微信按量计费）**
+  - `DASHSCOPE_API_KEY`（必填，Secret）：阿里云百炼（DashScope）API Key（`sk-...`）。
+  - `DASHSCOPE_MODEL`（可选）：默认 `qwen-image-edit`（也可填 `qwen-image-2.0-pro` / `qwen-image-3.0-pro`）。
+  - `DASHSCOPE_BASE_URL`（可选）：默认 `https://dashscope.aliyuncs.com`（若使用专属业务空间域名可在此覆盖）。
+- **方式二：Google Gemini**
+  - `GEMINI_API_KEY`（必填，Secret）：Google AI Studio API Key。
+  - `GEMINI_MODEL`（可选）：默认 `gemini-2.5-flash-image`。
+  - `GEMINI_BASE_URL`（可选）：默认 `https://generativelanguage.googleapis.com`（可填自定义中转地址）。
+- **通用可选配置**
+  - `WATERMARK_PROVIDER`（可选）：同时配置了两个 Key 时可显式指定 `dashscope` 或 `gemini`；未指定时优先使用阿里云百炼。
+  - `WATERMARK_ALLOWED_PHONES`（可选）：逗号分隔的手机号白名单；不配置则所有已登录账号均可使用自动清理，配置后仅白名单账号可调用（其他账号仍可免费使用本地涂抹）。
