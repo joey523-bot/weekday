@@ -9,7 +9,7 @@ import {
   release,
   blobOf,
 } from "../utils/image-studio.js";
-import { loadSegmenter, segment } from "../utils/image-segment.js";
+import { createSegmenter } from "../utils/image-segment.js";
 import { imageCapabilities, detectWatermarks, editImage } from "../services/image-edit.js";
 import { shell, icon } from "./studio-shell.js";
 
@@ -44,14 +44,17 @@ export function setupImageStudio(root) {
     busy = q(".st-busy"),
     msg = q(".st-message"),
     permission = q(".st-permission");
+  const recognition = q(".st-recognition"),
+    progress = recognition.querySelector("span"),
+    segmenter = createSegmenter();
   let source,
     result,
     tool,
     mode,
     engine,
     originalMatte,
-    model,
-    modelKind,
+    recognizing,
+    targetColor = "",
     session,
     job,
     choice,
@@ -127,8 +130,8 @@ export function setupImageStudio(root) {
     clearOps();
     resetZoom();
     compare = false;
-    model?.close();
-    model = modelKind = null;
+    stopRecognition();
+    segmenter.close();
     release(result, originalMatte, mask.canvas, view.canvas);
     result = originalMatte = tool = choice = null;
     field("instruction").value = "";
@@ -168,7 +171,11 @@ export function setupImageStudio(root) {
     if (!dialog.open) wipeMemory();
   });
   dialog.addEventListener("cancel", (e) => {
-    if (!permission.hidden || job) {
+    if (!recognition.hidden) {
+      e.preventDefault();
+      stopRecognition();
+      render();
+    } else if (!permission.hidden || job) {
       e.preventDefault();
       cancel();
     } else wipeMemory();
@@ -196,7 +203,6 @@ export function setupImageStudio(root) {
     btn("back").hidden = btn("pick").hidden = false;
     render();
     paint();
-    if (portrait) chooseColor(BACKGROUNDS.blue);
   }
 
   file.addEventListener("change", async () => {
@@ -293,6 +299,7 @@ export function setupImageStudio(root) {
     q(".st-fields").hidden = q(".st-bottom").hidden = !editing;
     q(".st-result").hidden = editing;
     btn("save").hidden = !result && !portrait;
+    btn("save").disabled = !!targetColor;
     group("id").hidden = tool.panel !== "portrait";
     btn("back").setAttribute("aria-label", result ? "返回工具并放弃当前效果" : "返回工具");
     group("portrait").hidden = !portrait;
@@ -322,7 +329,7 @@ export function setupImageStudio(root) {
     }))
       mark(k, v);
     for (const b of dialog.querySelectorAll("[data-bg]"))
-      b.setAttribute("aria-pressed", String((BACKGROUNDS[b.dataset.bg] || "") === color));
+      b.setAttribute("aria-pressed", String((BACKGROUNDS[b.dataset.bg] || "") === (targetColor || color)));
     for (const r of dialog.querySelectorAll('input[type="range"]'))
       r.nextElementSibling.value = r.value + (r === field("radius") ? " px" : "");
     btn("zoom").textContent = zoom + "×";
@@ -358,9 +365,12 @@ export function setupImageStudio(root) {
                 ? "擦掉多选的部分"
                 : "涂抹要修改的位置";
     const cloud = engine === "cloud";
-    btn("apply").disabled = cloud && !caps.configured;
-    q(".st-hint").textContent =
-      cloud && !caps.configured ? "云端未配置或无权限，请使用本地功能。" : tip + " · " + (cloud ? "云端" : "本机");
+    btn("apply").disabled = !!targetColor || !!recognizing || (cloud && !caps.configured);
+    q(".st-hint").textContent = targetColor
+      ? "暂时显示原图，可调整尺寸或切换底色"
+      : cloud && !caps.configured
+        ? "云端未配置或无权限，请使用本地功能。"
+        : tip + " · " + (cloud ? "云端" : "本机");
     frame.style.cursor = pan ? "grab" : canDraw && editing ? "crosshair" : "default";
   }
 
@@ -371,41 +381,62 @@ export function setupImageStudio(root) {
     render();
     paint();
   }
-  async function infer(point, signal) {
-    if (!model || modelKind !== !!point) {
-      model?.close();
-      model = null;
-      const task = await loadSegmenter(!!point, signal);
-      if (signal.aborted) {
-        task.close();
-        signal.throwIfAborted();
+  function stopRecognition() {
+    recognizing?.abort();
+    recognizing = null;
+    targetColor = "";
+    recognition.hidden = true;
+  }
+  function applyMatte(matte, brush) {
+    originalMatte = matte;
+    color = targetColor;
+    mode = brush;
+    stopRecognition();
+    render();
+    paint();
+  }
+  async function recognize(point) {
+    const controller = (recognizing = new AbortController());
+    const { signal } = controller;
+    recognition.hidden = false;
+    btn("manual").hidden = !!point;
+    progress.textContent = "正在加载识别组件…";
+    toast("");
+    render();
+    try {
+      const bitmap = await segmenter.select(source, point, signal, () => {
+        progress.textContent = point ? "正在识别目标…" : "正在提取人像…";
+      });
+      if (signal.aborted) return release(bitmap);
+      if (point) {
+        stopRecognition();
+        commit({ bitmap });
+      } else applyMatte(bitmap, "pen");
+    } catch (e) {
+      if (signal.aborted) return;
+      recognizing = null;
+      if (point) {
+        stopRecognition();
+        mode = "pen";
+        toast(e.message + "，请手动涂抹。");
+      } else {
+        // Preserve the original. Tapping a swatch again retries without losing crop settings.
+        progress.textContent = e.message + "，点底色重试";
       }
-      model = task;
-      modelKind = !!point;
+      render();
     }
-    return segment(model, source, point);
   }
   function chooseColor(next) {
     if (!next || originalMatte) {
+      stopRecognition();
       color = next;
       render();
       paint();
       return;
     }
-    run("正在本机提取人像…", async (signal) => {
-      try {
-        originalMatte = await infer(null, signal);
-      } catch {
-        signal.throwIfAborted();
-        const full = canvas2d(1, 1);
-        full.fillRect(0, 0, 1, 1);
-        originalMatte = full.canvas;
-        toast("未识别到人像，已保留原图。请用「去掉背景」涂抹背景。");
-      }
-      color = next;
-      mode = originalMatte.width === 1 ? "subtract" : "pen";
-      paint();
-    });
+    targetColor = next;
+    if (recognizing) render();
+    else recognize(null);
   }
 
   function coords(e) {
@@ -428,20 +459,8 @@ export function setupImageStudio(root) {
     const p = coords(e);
     if (mode === "point") {
       if (ops.filter((op) => op.bitmap).length >= 8) return toast("最多选取 8 个目标，请先处理当前选区。");
-      return run("正在本机识别目标…", async (signal) => {
-        try {
-          const bitmap = await infer({ x: p[0], y: p[1] }, signal);
-          if (signal.aborted) {
-            release(bitmap);
-            return;
-          }
-          commit({ bitmap });
-        } catch {
-          signal.throwIfAborted();
-          mode = "pen";
-          throw Error("没有识别到清晰目标，请手动涂抹。");
-        }
-      });
+      if (!recognizing) recognize({ x: p[0], y: p[1] });
+      return;
     }
     const radius =
       (value("radius") / frame.getBoundingClientRect().width) * (portrait ? crop()[2] / source.width : 1);
@@ -645,6 +664,16 @@ export function setupImageStudio(root) {
       return;
     }
     if (!tool) return;
+    if (k === "manual" && targetColor) {
+      const full = canvas2d(1, 1);
+      full.fillRect(0, 0, 1, 1);
+      return applyMatte(full.canvas, "subtract");
+    }
+    if (k === "stop-recognition") {
+      stopRecognition();
+      render();
+      return;
+    }
     if (b.dataset.bg) return chooseColor(BACKGROUNDS[b.dataset.bg] || "");
     if (k === "back") return leave();
     if (k === "pick") {
@@ -652,6 +681,7 @@ export function setupImageStudio(root) {
       file.click();
       return;
     }
+    if (!recognition.hidden && !["zoom", "pan", "compare", "bg"].includes(k)) stopRecognition();
     if (k === "save") return save();
     if (k === "detect") return locate();
     if (k === "apply") return apply();

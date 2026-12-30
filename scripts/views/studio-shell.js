@@ -47,6 +47,7 @@ export function shell() {
    <div class="st-stage">
     <div class="st-frame"><canvas data-layer="view"></canvas><canvas data-layer="mask" aria-label="图片选区"></canvas></div>
     <span class="st-tag"></span>
+    <div class="st-recognition" hidden><span role="status"></span>${btn("manual", "手动涂抹", null, "hidden")}${btn("stop-recognition", "取消")}</div>
     <div class="st-busy" hidden><span></span>${btn("stop", "取消")}</div>
    </div>
    <footer class="st-footer">

@@ -233,3 +233,61 @@ test("local AI repair compensates uniform light shifts and rejects large drift",
   assert.deepEqual([...after.slice(0, 4)], [0, 0, 0, 255]);
   assert.throws(() => matchRepairLight(before, after.fill(255), mask), /光线或构图/);
 });
+
+test("vision downloads survive a canceled selection and are shared by retries", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { readFileSync } = await import("node:fs");
+  const handlers = {};
+  const origin = "https://app.test";
+  const url = origin + "/assets/vision/vision_wasm_internal.wasm";
+  const gate = Promise.withResolvers();
+  let downloads = 0,
+    cached;
+  const cache = {
+    async match() {
+      return cached?.clone();
+    },
+    async put(req, response) {
+      cached = response;
+    },
+  };
+  runInNewContext(readFileSync(new URL("../sw.js", import.meta.url), "utf8"), {
+    URL,
+    AbortSignal,
+    self: {
+      location: { origin },
+      addEventListener(name, fn) {
+        handlers[name] = fn;
+      },
+    },
+    caches: { open: async () => cache },
+    fetch: async (target, { signal }) => {
+      assert.equal(target, url);
+      downloads++;
+      await gate.promise;
+      signal.throwIfAborted();
+      return new Response("runtime");
+    },
+  });
+  const request = (signal) => {
+    let result;
+    handlers.fetch({
+      request: new Request(url, { signal }),
+      waitUntil() {},
+      respondWith(response) {
+        result = response;
+      },
+    });
+    return result.then((response) => response.text());
+  };
+  const first = new AbortController();
+  const pending = request(first.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  first.abort();
+  const retry = request();
+  await new Promise((resolve) => setImmediate(resolve));
+  gate.resolve();
+  assert.deepEqual(await Promise.all([pending, retry]), ["runtime", "runtime"]);
+  assert.equal(await request(), "runtime");
+  assert.equal(downloads, 1);
+});

@@ -402,6 +402,23 @@ body:has(.studio-dialog[open]) {
 .st-result p {
   margin: 0 0 20px;
 }
+.st-recognition {
+  position: absolute;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px 0 12px;
+  border-radius: 12px;
+  max-width: calc(100% - 16px);
+  background: #101a1eef;
+  color: #eef4f4;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.st-recognition button {
+  padding: 0 8px;
+  color: var(--st-mint);
+}
 .st-busy,
 .st-permission {
   position: absolute;

@@ -122,7 +122,10 @@ export function blobOf(canvas, format = "image/png") {
 }
 
 export function release(...canvases) {
-  for (const canvas of canvases) if (canvas) canvas.width = canvas.height = 1;
+  for (const canvas of canvases) {
+    if (canvas?.close) canvas.close();
+    else if (canvas) canvas.width = canvas.height = 1;
+  }
 }
 
 // Paint normalized strokes so zoom and device pixel ratio cannot move the selection.

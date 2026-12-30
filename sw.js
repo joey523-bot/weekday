@@ -1,5 +1,7 @@
-const APP_VERSION = "20261230.weekday.1";
+const APP_VERSION = "20261230.weekday.2";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
+// Bump only when replacing the bundled models or runtime.
+const VISION_CACHE = "yoyuan-ledger-vision-0.10.32-1";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -13,6 +15,7 @@ const STATIC_ASSETS = [
   "./scripts/views/studio-shell.js",
   "./scripts/services/image-edit.js",
   "./scripts/utils/image-segment.js",
+  "./scripts/utils/segment-worker.js",
   "./scripts/utils/local-inpaint.js",
   "./scripts/utils/repair-worker.js",
   "./scripts/services/botanical.js",
@@ -78,11 +81,29 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== CACHE_NAME && key !== VISION_CACHE).map((key) => caches.delete(key)))
     )
   );
   self.clients.claim();
 });
+
+// A worker can time out while a slow connection is still downloading the runtime.
+// Share only these public static files across retries, never inputs or API requests.
+const visionDownloads = new Map();
+async function visionAsset(request) {
+  const cache = await caches.open(VISION_CACHE).catch(() => null);
+  const hit = await cache?.match(request).catch(() => null);
+  if (hit) return hit;
+  const url = request.url;
+  if (!visionDownloads.has(url)) {
+    const download = fetch(url, { signal: AbortSignal.timeout(60000) }).then(async response => {
+      if (cache && response.status === 200) await cache.put(request, response.clone()).catch(() => {});
+      return response;
+    }).finally(() => visionDownloads.delete(url));
+    visionDownloads.set(url, download);
+  }
+  return (await visionDownloads.get(url)).clone();
+}
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") {
@@ -97,10 +118,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Vision assets are optional, large and immutable for the lifetime of this version.
   if (requestUrl.pathname.startsWith("/assets/vision/")) {
-    event.respondWith(caches.open(CACHE_NAME).then(async cache =>
-      (await cache.match(event.request)) || networkFirst(event.request)));
+    const response = visionAsset(event.request);
+    event.waitUntil(response.catch(() => {}));
+    event.respondWith(response);
+    return;
+  }
+  if (["/scripts/utils/segment-worker.js", "/scripts/utils/repair-worker.js"].includes(requestUrl.pathname)) {
+    event.respondWith(caches.match(event.request, { cacheName: CACHE_NAME })
+      .catch(() => null).then(hit => hit || fetch(event.request)));
     return;
   }
   event.respondWith(networkFirst(event.request));

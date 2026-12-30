@@ -11,9 +11,15 @@ await mkdir(dir, { recursive: true });
 const errors = [],
   calls = [];
 let wrong = false,
+  wasmRequests = 0,
+  holdWasm,
   page;
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, "http://localhost").pathname;
+  if (path.endsWith(".wasm")) {
+    wasmRequests++;
+    await holdWasm;
+  }
   if (path === "/api/image/edit") {
     if (req.method === "GET")
       return res.end(JSON.stringify({ configured: true, allowed: true, provider: "dashscope", detect: true }));
@@ -112,7 +118,10 @@ try {
     const r = await layer.boundingBox();
     await page.mouse.click(r.x + r.width * x, r.y + r.height * y);
   };
-  const wait = () => q(".st-busy").waitFor({ state: "hidden" });
+  const wait = async () => {
+    await q(".st-busy").waitFor({ state: "hidden" });
+    await q(".st-recognition").waitFor({ state: "hidden" });
+  };
   const open = async (tool, file) => {
     const chooser = page.waitForEvent("filechooser");
     await q('[data-tool="' + tool + '"]').click();
@@ -193,7 +202,54 @@ try {
   await a("continue").click();
   await a("forget").click();
   const portrait = "assets/themes/jay-theme.jpg";
+  // Loading a photo must never wait for an inference runtime, even on a cold cache.
   await open("idphoto", portrait);
+  assert.equal(wasmRequests, 0);
+  assert.equal(await q("[data-bg=keep]").getAttribute("aria-pressed"), "true");
+  const originalFace = await pixel(0.69, 0.55);
+  let unblock;
+  holdWasm = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  await q("[data-bg=red]").click();
+  await q(".st-recognition").waitFor();
+  assert.equal(await q(".st-busy").isVisible(), false);
+  assert.equal(await a("save").isDisabled(), true);
+  await f("size").selectOption("two");
+  await q("[data-bg=white]").click();
+  await shot("loading");
+  await a("stop-recognition").click();
+  assert.equal(await a("save").isDisabled(), false);
+  await f("size").selectOption("original");
+  await q("[data-bg=red]").click();
+  await a("retouch").click();
+  await wait();
+  await a("bg").click();
+  assert.equal(await q("[data-bg=keep]").getAttribute("aria-pressed"), "true");
+  const replace = async (image, width) => {
+    const chooser = page.waitForEvent("filechooser");
+    await a("pick").click();
+    await (await chooser).setFiles(image);
+    await page.waitForFunction(
+      (w) => document.querySelector("#imageStudioDialog [data-layer=view]").width === w,
+      width,
+    );
+    await wait();
+  };
+  await q("[data-bg=red]").click();
+  await replace(sample, 640);
+  assert.deepEqual(await pixel(0.8, 0.7), [40, 70, 90, 255]);
+  await replace(portrait, 1024);
+  await q("[data-bg=red]").click();
+  await a("manual").click();
+  await click(0.06, 0.08);
+  assert.deepEqual(await pixel(0.06, 0.08), [217, 43, 43, 255]);
+  await replace(sample, 640);
+  await replace(portrait, 1024);
+  await q("[data-bg=white]").click();
+  await q("[data-bg=blue]").click();
+  unblock();
+  await wait();
   await shot("portrait");
   await page.setViewportSize({ width: 320, height: 640 });
   await f("size").selectOption("two");
@@ -202,6 +258,7 @@ try {
   await f("size").selectOption("original");
   await page.setViewportSize({ width: 390, height: 844 });
   const face = await pixel(0.69, 0.55);
+  assert.deepEqual(face, originalFace);
   assert.deepEqual(await pixel(0.06, 0.08), [22, 152, 232, 255]);
   for (const [color, rgb] of [
     ["red", [217, 43, 43, 255]],
