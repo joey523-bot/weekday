@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fitImageDimensions, STUDIO_TOOLS } from "../scripts/utils/image-studio.js";
-import { onRequestGet, onRequestPost, buildFinalEditPrompt } from "../functions/api/image/edit.js";
+import { onRequestGet, onRequestPost } from "../functions/api/image/edit.js";
 
 function makeFakeSessionDB({ validToken = true, phone = "13800138000" } = {}) {
   let writeQueries = 0;
@@ -17,11 +17,11 @@ function makeFakeSessionDB({ validToken = true, phone = "13800138000" } = {}) {
             async first() {
               if (!validToken) return null;
               return { id: "sess-1", user_id: "user-1", username: phone };
-            }
+            },
           };
-        }
+        },
       };
-    }
+    },
   };
 }
 
@@ -30,197 +30,206 @@ const VALID_COOKIE = "yoyuan_session=" + "A".repeat(43);
 test("studio tool catalog and fitImageDimensions behave correctly", () => {
   assert.deepEqual(
     STUDIO_TOOLS.map((t) => t.id),
-    ["watermark", "erase", "idphoto", "custom"]
+    ["watermark", "erase", "idphoto", "custom"],
   );
   assert.deepEqual(fitImageDimensions(800, 600, 2048), { width: 800, height: 600 });
   assert.deepEqual(fitImageDimensions(4000, 2000, 2000), { width: 2000, height: 1000 });
 });
 
-test("buildFinalEditPrompt constructs strict targeted prompts for all 4 tools", () => {
-  const erasePrompt = buildFinalEditPrompt({
-    tool: "erase",
-    instruction: "",
-    bgColor: "keep",
-    pins: [{ x: 0.72, y: 0.5 }],
-    analysis: {
-      targets: ["画面右侧穿白色外套的女生"],
-      keep: ["画面左侧穿黑色卫衣的男生"],
-      keep_texts: []
-    }
-  });
-  assert.match(erasePrompt, /画面右侧穿白色外套的女生/);
-  assert.match(erasePrompt, /画面左侧穿黑色卫衣的男生/);
-  assert.match(erasePrompt, /不要添加任何文字或红点标记/);
+import {
+  compositePatch,
+  checkAspect,
+  portraitCrop,
+  repairRegion,
+  maskBounds,
+} from "../scripts/utils/image-studio.js";
+import { localInpaintPixels } from "../scripts/utils/local-inpaint.js";
 
-  const idPrompt = buildFinalEditPrompt({
-    tool: "idphoto",
-    instruction: "",
-    bgColor: "blue",
-    pins: [{ x: 0.2, y: 0.5 }],
-    analysis: { blemishes: ["左侧耳垂上的小红点"] }
+const credentials = { DASHSCOPE_API_KEY: "mock" };
+function edit(values = {}, env = credentials, cookie = VALID_COOKIE) {
+  const form = new FormData();
+  form.set("tool", "watermark");
+  form.set("provider", "dashscope");
+  form.set("image", new Blob(["original"], { type: "image/png" }), "input.png");
+  form.set("mask", new Blob(["selection"], { type: "image/png" }), "mask.png");
+  for (const [key, value] of Object.entries(values)) value === null ? form.delete(key) : form.set(key, value);
+  return onRequestPost({
+    env: { DB: makeFakeSessionDB(), ...env },
+    request: new Request("https://test.local/api/image/edit", {
+      method: "POST",
+      headers: { Cookie: cookie },
+      body: form,
+    }),
   });
-  assert.match(idPrompt, /纯蓝底/);
-  assert.match(idPrompt, /左侧耳垂上的小红点/);
-  assert.match(idPrompt, /绝对不要改变人物的五官/);
+}
+
+test("cloud scope is explicit, masks required, ID photos never generated", async () => {
+  for (const args of [
+    { mask: null },
+    { tool: "idphoto" },
+    { tool: "custom", instruction: "" },
+    { tool: "custom", instruction: "x", mask: null },
+    { tool: "erase", scope: "all", mask: null },
+    { tool: "custom", scope: "all", instruction: "x", mask: "invalid" },
+  ]) {
+    const response = await edit(args);
+    assert.equal(response.status, 400);
+    assert.match(response.headers.get("Cache-Control"), /no-store/);
+  }
+  assert.equal((await edit({ provider: "openai" })).status, 409);
+  assert.equal((await edit({}, credentials, "")).status, 401);
+  assert.equal((await edit({}, { ...credentials, IMAGE_EDIT_ALLOWED_PHONES: "13900001111" })).status, 403);
+  assert.equal((await edit({}, {})).status, 503);
+  assert.equal((await edit({}, { ...credentials, IMAGE_EDIT_PROVIDER: "openai" })).status, 503);
 });
 
-test("image edit API requires session, enforces allowlist, and validates custom instruction", async () => {
-  const db = makeFakeSessionDB({ validToken: true, phone: "13900001111" });
-
-  const unauth = await onRequestPost({
-    request: new Request("https://test.local/api/image/edit", {
-      method: "POST",
-      headers: { "Content-Type": "image/jpeg" },
-      body: new Uint8Array([1, 2, 3])
-    }),
-    env: { DB: db, DASHSCOPE_API_KEY: "sk-test" }
-  });
-  assert.equal(unauth.status, 401);
-
-  const forbidden = await onRequestPost({
-    request: new Request("https://test.local/api/image/edit", {
-      method: "POST",
-      headers: { Cookie: VALID_COOKIE, "Content-Type": "image/jpeg" },
-      body: new Uint8Array([1, 2, 3])
-    }),
-    env: { DB: db, DASHSCOPE_API_KEY: "sk-test", WATERMARK_ALLOWED_PHONES: "13800138000" }
-  });
-  assert.equal(forbidden.status, 403);
-
-  const formMissingCustom = new FormData();
-  formMissingCustom.append("tool", "custom");
-  formMissingCustom.append("image", new Blob([new Uint8Array([255, 216, 255])], { type: "image/jpeg" }), "in.jpg");
-  const badCustom = await onRequestPost({
-    request: new Request("https://test.local/api/image/edit", {
-      method: "POST",
-      headers: { Cookie: VALID_COOKIE },
-      body: formMissingCustom
-    }),
-    env: { DB: db, DASHSCOPE_API_KEY: "sk-test" }
-  });
-  assert.equal(badCustom.status, 400);
-  assert.equal(db.writeQueries, 0);
-});
-
-test("erase tool sends guide image ONLY to Qwen3-VL and sends CLEAN original image to qwen-image-2.0-pro", async () => {
-  const db = makeFakeSessionDB({ validToken: true, phone: "13800138000" });
-  const originalFetch = global.fetch;
-
-  const cleanBytes = new Uint8Array([255, 216, 255, 1, 1, 1]);
-  const guideBytes = new Uint8Array([255, 216, 255, 9, 9, 9]);
-  const cleanB64 = Buffer.from(cleanBytes).toString("base64");
-  const guideB64 = Buffer.from(guideBytes).toString("base64");
-  const outBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 77]);
-
-  let vlImageDataUrl = "";
-  let editImageDataUrl = "";
-  let editPrompt = "";
-
-  global.fetch = async (url, init) => {
-    const s = String(url);
-    if (s.includes("/compatible-mode/v1/chat/completions")) {
-      const body = JSON.parse(init.body);
-      vlImageDataUrl = body.messages[0].content[0].image_url.url;
-      return new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  targets: ["右侧穿白衣的人"],
-                  keep: ["左侧穿黑衣的人"],
-                  keep_texts: []
-                })
-              }
-            }
-          ]
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
-    if (s.includes("/multimodal-generation/generation")) {
-      const body = JSON.parse(init.body);
-      assert.equal(body.model, "qwen-image-2.0-pro");
-      assert.equal(body.parameters.watermark, false);
-      assert.equal(body.parameters.prompt_extend, false);
-      editImageDataUrl = body.input.messages[0].content[0].image;
-      editPrompt = body.input.messages[0].content[1].text;
-      return new Response(
-        JSON.stringify({
-          output: {
-            choices: [
-              {
-                message: {
-                  role: "assistant",
-                  content: [{ image: "https://dashscope-result.example.com/erased.png" }]
-                }
-              }
-            ]
-          }
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
-    if (s === "https://dashscope-result.example.com/erased.png") {
-      return new Response(outBytes, { status: 200, headers: { "Content-Type": "image/png" } });
-    }
-    throw new Error("Unexpected fetch: " + s);
-  };
-
-  try {
-    const form = new FormData();
-    form.append("tool", "erase");
-    form.append("image", new Blob([cleanBytes], { type: "image/jpeg" }), "clean.jpg");
-    form.append("guide", new Blob([guideBytes], { type: "image/jpeg" }), "guide.jpg");
-    form.append("pins", JSON.stringify([{ x: 0.75, y: 0.52 }]));
-
-    const resp = await onRequestPost({
-      request: new Request("https://test.local/api/image/edit", {
-        method: "POST",
-        headers: { Cookie: VALID_COOKIE },
-        body: form
-      }),
-      env: { DB: db, DASHSCOPE_API_KEY: "sk-test-aliyun" }
+test("Qwen gets clean photo plus separate mask without a VL rewrite, no database writes", async (t) => {
+  const calls = [],
+    db = makeFakeSessionDB();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push(url);
+    if (url === "https://results.test/image.png")
+      return new Response("sample", { headers: { "Content-Type": "image/png" } });
+    const body = JSON.parse(init.body),
+      items = body.input.messages[0].content;
+    assert.equal(body.model, "qwen-image-2.0-pro");
+    assert.deepEqual(
+      items.slice(0, 2),
+      ["original", "selection"].map((s) => ({ image: "data:image/png;base64," + btoa(s) })),
+    );
+    assert.deepEqual(body.parameters, { n: 1, prompt_extend: false, watermark: false });
+    assert.match(items[2].text, /只编辑图一/);
+    return Response.json({
+      output: { choices: [{ message: { content: [{ image: "https://results.test/image.png" }] } }] },
     });
+  });
+  const response = await edit({ tool: "erase" }, { ...credentials, DB: db });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control"), /private/);
+  assert.equal(await response.text(), "sample");
+  assert.equal(db.writeQueries, 0);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].includes("multimodal-generation"));
+});
 
-    assert.equal(resp.status, 200);
-    assert.equal(resp.headers.get("Content-Type"), "image/png");
-    assert.match(resp.headers.get("Cache-Control") || "", /no-store/);
-    assert.match(resp.headers.get("Cache-Control") || "", /private/);
-    assert.deepEqual(new Uint8Array(await resp.arrayBuffer()), outBytes);
+test("custom edits keep constraints, including explicit whole-image instructions", async (t) => {
+  const instruction = "只去掉右侧反光，不要提亮，不要换脸";
+  const captured = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    captured.push(JSON.parse(init.body).input.messages[0].content);
+    return Response.json({
+      output: { choices: [{ message: { content: [{ image: "data:image/png;base64,AQID" }] } }] },
+    });
+  });
+  for (const values of [{}, { mask: null, scope: "all" }]) {
+    assert.equal((await edit({ tool: "custom", instruction, ...values })).status, 200);
+  }
+  assert.deepEqual(
+    captured.map((c) => c.length),
+    [3, 2],
+  );
+  for (const c of captured) assert.ok(c.at(-1).text.endsWith(instruction));
+  assert.doesNotMatch(captured[1].at(-1).text, /蒙版/);
+});
 
-    // Crucial privacy & quality invariant: VL sees the marked guide image; image generator sees ONLY the clean original!
-    assert.ok(vlImageDataUrl.endsWith(guideB64), "VL must inspect guide image with red pins");
-    assert.ok(editImageDataUrl.endsWith(cleanB64), "Image generator must receive clean original without red pins");
-    assert.match(editPrompt, /右侧穿白衣的人/);
-    assert.match(editPrompt, /左侧穿黑衣的人/);
-    assert.equal(db.writeQueries, 0);
-  } finally {
-    global.fetch = originalFetch;
+test("watermark detection is optional and rejects malformed or oversized suggestions", async (t) => {
+  const boxes = [[42, 80, 310, 144], [5, 10, 2, 0], [-1, 4, 8, 9], [0, 0, 990, 999], "words"];
+  const spy = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(JSON.parse(init.body).model, "qwen3-vl-plus");
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ boxes }) } }] });
+  });
+  const response = await edit({ tool: "detect", mask: null });
+  assert.deepEqual((await response.json()).boxes, [boxes[0]]);
+  assert.equal(spy.mock.callCount(), 1);
+});
+
+test("GPT multipart and Gemini use their own wire formats and correct image parts", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.includes("openai.com")) {
+      assert.match(url, /images\/edits$/);
+      assert.ok(init.body instanceof FormData);
+      assert.equal(await init.body.get("mask").text(), "selection");
+      assert.equal(await init.body.get("image").text(), "original");
+      assert.match(init.body.get("prompt"), /透明区域/);
+      return Response.json({ data: [{ b64_json: "AQID" }] });
+    }
+    const parts = JSON.parse(init.body).contents[0].parts;
+    assert.equal(parts.length, 3);
+    assert.equal(parts[0].inline_data.data, btoa("original"));
+    assert.equal(parts[1].inline_data.data, btoa("selection"));
+    assert.equal(init.headers["x-goog-api-key"], "gemini-test");
+    return Response.json({
+      candidates: [{ content: { parts: [{ inlineData: { data: "AQID", mimeType: "image/png" } }] } }],
+    });
+  });
+  for (const provider of ["openai", "gemini"]) {
+    const result = await edit(
+      { provider },
+      { OPENAI_API_KEY: "gpt-test", GEMINI_API_KEY: "gemini-test", IMAGE_EDIT_PROVIDER: provider },
+    );
+    assert.equal(result.status, 200);
+    assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], [1, 2, 3]);
   }
 });
 
-test("image edit GET reports stateless configured status and 503 when unconfigured", async () => {
-  const db = makeFakeSessionDB({ validToken: true });
-
-  const statusResp = await onRequestGet({
+test("private status reports provider capabilities but never API keys", async () => {
+  const env = { ...credentials, DB: makeFakeSessionDB() };
+  const result = await onRequestGet({
+    env,
     request: new Request("https://test.local/api/image/edit", { headers: { Cookie: VALID_COOKIE } }),
-    env: { DB: db, DASHSCOPE_API_KEY: "sk-test" }
   });
-  assert.equal(statusResp.status, 200);
-  const info = await statusResp.json();
-  assert.equal(info.configured, true);
-  assert.equal(info.stateless, true);
-  assert.equal(info.provider, "dashscope");
+  assert.deepEqual(await result.json(), {
+    provider: "dashscope",
+    configured: true,
+    detect: true,
+    allowed: true,
+    stateless: true,
+  });
+});
 
-  const unconfiguredResp = await onRequestPost({
-    request: new Request("https://test.local/api/image/edit", {
-      method: "POST",
-      headers: { Cookie: VALID_COOKIE, "Content-Type": "image/jpeg" },
-      body: new Uint8Array([255, 216, 255])
-    }),
-    env: { DB: db }
+test("a blown-out provider result cannot affect unselected pixels or alpha", () => {
+  const raw = new Uint8ClampedArray([12, 34, 56, 255, 10, 15, 20, 229, 0, 0, 0, 0]);
+  const mask = new Uint8ClampedArray(12);
+  mask[7] = 255;
+  const out = compositePatch(raw, new Uint8ClampedArray(12).fill(255), mask);
+  assert.deepEqual([...out], [12, 34, 56, 255, 255, 255, 255, 229, 0, 0, 0, 0]);
+  assert.deepEqual(maskBounds(mask, 3, 1), { x: 1, y: 0, width: 1, height: 1, count: 1 });
+  assert.throws(() => checkAspect(1024, 1536, 512, 512), /比例/);
+  checkAspect(1024, 1536, 512, 768);
+  assert.deepEqual(repairRegion({ x: 12, y: 20, width: 10, height: 10 }, 2048, 1400, 1, 1), {
+    x: 0,
+    y: 0,
+    width: 512,
+    height: 512,
   });
-  assert.equal(unconfiguredResp.status, 503);
-  assert.equal(db.writeQueries, 0);
+  assert.deepEqual(portraitCrop(1200, 1600, "original", 1, 0.5, 0.5), [0, 0, 1200, 1600, 0, 0, 1200, 1600]);
+});
+
+test("local repair recovers a solid background, leaves unselected bytes untouched", () => {
+  const w = 121,
+    h = 107,
+    input = new Uint8ClampedArray(w * h * 4).fill(255),
+    mask = new Uint8ClampedArray(input.length);
+  assert.equal(localInpaintPixels(input, mask, w, h), null);
+  for (let x = 3; x < 40; x++)
+    for (let y = 12; y < 46; y++) {
+      const i = (x + y * w) * 4;
+      mask[i + 3] = 255;
+      input[i] = input[i + 1] = input[i + 2] = 0;
+    }
+  const output = localInpaintPixels(input, mask, w, h);
+  assert.ok(output.every((v) => v === 255));
+  assert.equal(input[(3 + 12 * w) * 4], 0);
+});
+
+test("local AI repair compensates uniform light shifts and rejects large drift", async () => {
+  const { matchRepairLight } = await import("../scripts/utils/image-studio.js");
+  const before = new Uint8ClampedArray(400),
+    mask = before.slice();
+  for (let i = 3; i < before.length; i += 4) before[i] = 255;
+  mask[3] = 255;
+  const after = before.map((v) => v + 17);
+  matchRepairLight(before, after, mask);
+  assert.deepEqual([...after.slice(0, 4)], [0, 0, 0, 255]);
+  assert.throws(() => matchRepairLight(before, after.fill(255), mask), /光线或构图/);
 });

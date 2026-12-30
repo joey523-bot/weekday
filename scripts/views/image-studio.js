@@ -1,652 +1,705 @@
 import {
   STUDIO_TOOLS,
-  IDPHOTO_BG_OPTIONS,
-  CUSTOM_QUICK_IDEAS,
+  BACKGROUNDS,
+  canvas2d,
   fitImageDimensions,
-  renderGuideImageBlob
+  paintStroke,
+  portraitCrop,
+  drawPortrait,
+  release,
+  blobOf,
 } from "../utils/image-studio.js";
+import { loadSegmenter, segment } from "../utils/image-segment.js";
+import { imageCapabilities, detectWatermarks, editImage } from "../services/image-edit.js";
+import { shell, icon } from "./studio-shell.js";
 
-const TOOL_ICONS = {
-  watermark:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3Z"/><path d="M5 19l2-2m12 2-2-2"/></svg>',
-  erase:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8l9.2-9.2a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L13 21H7Z"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>',
-  idphoto:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2.5"/><circle cx="12" cy="10" r="3"/><path d="M7.5 18a4.5 4.5 0 0 1 9 0"/></svg>',
-  custom:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4V2m0 14v-2M8 9h2m10 0h2m-4.2 2.8 1.4 1.4M17.8 6.2l1.4-1.4M3 21l9-9m.2-5.8-1.4-1.4"/></svg>'
-};
-
-/**
- * 极简隐私「图片处理」模块
- * - 统一入口：去水印、消路人/杂物、证件照处理、自由修图
- * - 全程临时内存处理：不入库、不留痕、关闭弹窗即销毁
- */
 export function setupImageStudio(root) {
-  const appearanceEntry = root.querySelector('[data-open-dialog="settingsAppearance"]');
-  if (!appearanceEntry) return null;
-
-  const entryButton = document.createElement("button");
-  entryButton.type = "button";
-  entryButton.className = "settings-entry";
-  entryButton.dataset.openDialog = "imageStudioDialog";
-  entryButton.innerHTML =
-    '<span>图片处理<small>去水印、消路人、证件照与自由修图 · 不保存，关闭即清除</small></span><span aria-hidden="true">›</span>';
-  appearanceEntry.before(entryButton);
-
+  const appearance = root.querySelector('[data-open-dialog="settingsAppearance"]');
+  if (!appearance) return;
+  const entry = document.createElement("button");
+  entry.type = "button";
+  entry.className = "settings-entry";
+  entry.dataset.openDialog = "imageStudioDialog";
+  entry.innerHTML =
+    '<span>图片处理<small>去水印、消路人、证件照与自由修图</small></span><span aria-hidden="true">›</span>';
+  appearance.before(entry);
   const dialog = document.createElement("dialog");
   dialog.id = "imageStudioDialog";
-  dialog.className = "lifestyle-dialog studio-dialog";
+  dialog.className = "studio-dialog";
   dialog.setAttribute("aria-labelledby", "imageStudioTitle");
-  dialog.innerHTML = `
-    <header class="lifestyle-dialog-head">
-      <div class="studio-head-left">
-        <button type="button" class="studio-back-btn" data-st-back aria-label="返回功能选择" hidden>‹</button>
-        <h2 id="imageStudioTitle" data-st-title>图片处理</h2>
-      </div>
-      <button type="button" class="lifestyle-close" data-close-dialog aria-label="关闭">×</button>
-    </header>
-    <div class="lifestyle-dialog-body">
-      <input type="file" accept="image/*" class="sr-only" data-st-file aria-label="选择要处理的图片" />
-
-      <!-- Step 1: 2x2 scenario grid -->
-      <div class="studio-home" data-st-home>
-        <div class="studio-carry-banner" data-st-carry hidden>
-          <img class="studio-carry-thumb" data-st-carry-thumb alt="" />
-          <span>已载入当前图片，选择下一步处理</span>
-          <button type="button" class="studio-text-btn" data-st-clear-carry>清空</button>
-        </div>
-        <div class="studio-grid">
-          ${STUDIO_TOOLS.map(
-            (tool) => `
-            <button type="button" class="studio-card" data-st-tool="${tool.id}">
-              <span class="studio-card__icon" aria-hidden="true">${TOOL_ICONS[tool.id]}</span>
-              <strong>${tool.title}</strong>
-              <small>${tool.subtitle}</small>
-            </button>`
-          ).join("")}
-        </div>
-        <p class="studio-footnote">仅在当前页面临时处理，不保存图片，关闭即清除，其他人看不到。</p>
-      </div>
-
-      <!-- Step 2: Upload prompt when no image loaded -->
-      <div class="studio-upload-view" data-st-upload-view hidden>
-        <button type="button" class="studio-upload" data-st-pick>
-          <strong>选择图片</strong>
-          <span data-st-upload-hint>仅临时处理，不保存</span>
-        </button>
-      </div>
-
-      <!-- Step 3: Interactive edit & direct result workspace -->
-      <div class="studio-work" data-st-work hidden>
-        <div class="studio-stage">
-          <div class="studio-img-frame" data-st-frame>
-            <img class="studio-img" data-st-img alt="图片预览" />
-            <div class="studio-pins" data-st-pins></div>
-          </div>
-          <div class="studio-loading" data-st-loading hidden>
-            <span class="studio-spinner" aria-hidden="true"></span>
-            <span data-st-loading-text>正在处理…</span>
-          </div>
-        </div>
-
-        <!-- Tool-specific lightweight controls (hidden once result is displayed) -->
-        <div class="studio-controls" data-st-controls hidden>
-          <div class="studio-pin-bar" data-st-pin-bar hidden>
-            <span class="studio-hint" data-st-pin-hint>轻点照片标出要去掉的人或杂物</span>
-            <button type="button" class="studio-text-btn" data-st-clear-pins hidden>清除标记</button>
-          </div>
-
-          <div class="studio-bg-picker" data-st-bg-picker hidden>
-            ${IDPHOTO_BG_OPTIONS.map(
-              (opt, idx) => `
-              <button type="button" class="studio-bg-btn${idx === 0 ? " is-active" : ""}" data-st-bg="${opt.id}">
-                ${opt.swatch ? `<span class="studio-swatch" style="background:${opt.swatch}"></span>` : ""}
-                <span>${opt.label}</span>
-              </button>`
-            ).join("")}
-          </div>
-
-          <div class="studio-ideas" data-st-ideas hidden>
-            ${CUSTOM_QUICK_IDEAS.map(
-              (idea) => `<button type="button" class="studio-idea-chip" data-st-idea="${idea}">${idea}</button>`
-            ).join("")}
-          </div>
-
-          <input
-            type="text"
-            class="input studio-input"
-            maxlength="240"
-            data-st-instruction
-            hidden
-          />
-
-          <div class="studio-actions">
-            <button type="button" class="button button--primary" data-st-run>开始处理</button>
-            <button type="button" class="button button--secondary" data-st-pick>换一张</button>
-          </div>
-        </div>
-
-        <!-- Clean direct-result controls -->
-        <div class="studio-result-bar" data-st-result-bar hidden>
-          <div class="studio-actions">
-            <button type="button" class="button button--primary" data-st-save>保存到相册</button>
-            <button type="button" class="button button--secondary" data-st-continue>继续修这张</button>
-          </div>
-          <div class="studio-meta-row">
-            <button type="button" class="studio-text-btn" data-st-toggle-orig>查看原图</button>
-            <span class="studio-meta-sep">·</span>
-            <button type="button" class="studio-text-btn" data-st-pick>换一张</button>
-            <span class="studio-meta-sep">·</span>
-            <span>长按图片也可存储</span>
-          </div>
-        </div>
-
-        <!-- Error retry controls -->
-        <div class="studio-actions" data-st-error-actions hidden>
-          <button type="button" class="button button--primary" data-st-retry>重试</button>
-          <button type="button" class="button button--secondary" data-st-pick>换一张</button>
-        </div>
-      </div>
-
-      <p class="studio-status" role="status" aria-live="polite" data-st-status hidden></p>
-    </div>
-  `;
+  dialog.innerHTML = shell();
   root.append(dialog);
+  const q = (s) => dialog.querySelector(s),
+    btn = (k) => q('[data-act="' + k + '"]'),
+    field = (k) => q('[data-field="' + k + '"]');
+  const group = (k) => q('[data-group="' + k + '"]'),
+    value = (k) => Number(field(k).value);
+  const work = q(".st-work"),
+    home = q(".st-home"),
+    stage = q(".st-stage"),
+    frame = q(".st-frame");
+  const view = q("[data-layer=view]").getContext("2d"),
+    mask = q("[data-layer=mask]").getContext("2d", { willReadFrequently: true });
+  const file = field("file"),
+    busy = q(".st-busy"),
+    msg = q(".st-message"),
+    permission = q(".st-permission");
+  let source,
+    result,
+    tool,
+    mode,
+    engine,
+    originalMatte,
+    model,
+    modelKind,
+    session,
+    job,
+    choice,
+    requestConsent,
+    timer;
+  let ops = [],
+    future = [],
+    drag,
+    compare = false,
+    portrait = false,
+    globalEdit = false,
+    color = "",
+    zoom = 1,
+    dx = 0,
+    dy = 0,
+    pan = false;
+  let caps = {},
+    loadSeq = 0;
 
-  const q = (sel) => dialog.querySelector(sel);
-  const titleEl = q("[data-st-title]");
-  const backBtn = q("[data-st-back]");
-  const fileInput = q("[data-st-file]");
-  const homeView = q("[data-st-home]");
-  const carryBanner = q("[data-st-carry]");
-  const carryThumb = q("[data-st-carry-thumb]");
-  const uploadView = q("[data-st-upload-view]");
-  const uploadHint = q("[data-st-upload-hint]");
-  const workView = q("[data-st-work]");
-  const imgFrame = q("[data-st-frame]");
-  const imgEl = q("[data-st-img]");
-  const pinsLayer = q("[data-st-pins]");
-  const loadingOverlay = q("[data-st-loading]");
-  const loadingText = q("[data-st-loading-text]");
-  const controlsBox = q("[data-st-controls]");
-  const pinBar = q("[data-st-pin-bar]");
-  const pinHint = q("[data-st-pin-hint]");
-  const clearPinsBtn = q("[data-st-clear-pins]");
-  const bgPicker = q("[data-st-bg-picker]");
-  const ideasBox = q("[data-st-ideas]");
-  const instructionInput = q("[data-st-instruction]");
-  const runBtn = q("[data-st-run]");
-  const resultBar = q("[data-st-result-bar]");
-  const toggleOrigBtn = q("[data-st-toggle-orig]");
-  const errorActions = q("[data-st-error-actions]");
-  const statusEl = q("[data-st-status]");
-
-  const session = {
-    view: "home", // "home" | "upload" | "edit" | "result"
-    toolId: "",
-    workingBlob: null,
-    workingUrl: "",
-    workingImg: null,
-    workingW: 0,
-    workingH: 0,
-    resultBlob: null,
-    resultUrl: "",
-    pins: [],
-    bgColor: "keep",
-    showingOrig: false,
-    busy: false,
-    requestSeq: 0
-  };
-
-  const getTool = (id = session.toolId) => STUDIO_TOOLS.find((t) => t.id === id) || STUDIO_TOOLS[0];
-
-  function setStatus(text, tone = "") {
-    if (!text) {
-      statusEl.hidden = true;
-      statusEl.textContent = "";
-      delete statusEl.dataset.tone;
-      return;
-    }
-    statusEl.hidden = false;
-    statusEl.textContent = text;
-    if (tone) statusEl.dataset.tone = tone;
-    else delete statusEl.dataset.tone;
+  function toast(text) {
+    clearTimeout(timer);
+    msg.hidden = !text;
+    msg.textContent = text;
+    if (text)
+      timer = setTimeout(() => {
+        msg.hidden = true;
+      }, 4600);
   }
-
-  function revokeUrl(prop) {
-    if (session[prop]) {
-      URL.revokeObjectURL(session[prop]);
-      session[prop] = "";
+  function cancel() {
+    job?.abort();
+    job = null;
+    busy.hidden = true;
+    permission.hidden = true;
+    requestConsent = null;
+    work.inert = false;
+    q(".st-head").inert = false;
+    q(".st-controls").inert = false;
+    dialog.classList.remove("is-busy");
+  }
+  async function run(label, task) {
+    if (job) return;
+    const controller = (job = new AbortController());
+    busy.querySelector("span").textContent = label;
+    busy.hidden = false;
+    toast("");
+    dialog.classList.add("is-busy");
+    q(".st-controls").inert = true;
+    try {
+      await task(controller.signal);
+    } catch (e) {
+      if (!controller.signal.aborted) toast(e.message || "处理失败，请重试。");
+    } finally {
+      if (job === controller) {
+        cancel();
+        render();
+      }
     }
   }
-
+  function clearOps() {
+    for (const s of [...ops, ...future]) release(s.bitmap);
+    ops = [];
+    future = [];
+    drag = null;
+  }
+  function resetZoom() {
+    zoom = 1;
+    dx = dy = 0;
+    pan = false;
+  }
+  function leave() {
+    loadSeq++;
+    cancel();
+    clearOps();
+    resetZoom();
+    compare = false;
+    model?.close();
+    model = modelKind = null;
+    release(result, originalMatte, mask.canvas, view.canvas);
+    result = originalMatte = tool = choice = null;
+    field("instruction").value = "";
+    file.value = "";
+    toast("");
+    work.hidden = true;
+    home.hidden = false;
+    dialog.classList.remove("editing");
+    q("#imageStudioTitle").textContent = "图片处理";
+    btn("back").hidden = btn("pick").hidden = btn("save").hidden = true;
+    btn("forget").hidden = !source;
+    q(".st-start h3").textContent = source ? "接下来想怎么修？" : "想怎么修这张图？";
+    q(".st-start p").textContent = source
+      ? "已保留当前底图，可切换工具。"
+      : "选择工具后打开照片，关闭后清除本次编辑。";
+  }
   function wipeMemory() {
-    session.requestSeq += 1;
-    revokeUrl("workingUrl");
-    revokeUrl("resultUrl");
-    session.view = "home";
-    session.toolId = "";
-    session.workingBlob = null;
-    session.workingImg = null;
-    session.workingW = 0;
-    session.workingH = 0;
-    session.resultBlob = null;
-    session.pins = [];
-    session.bgColor = "keep";
-    session.showingOrig = false;
-    session.busy = false;
-    fileInput.value = "";
-    instructionInput.value = "";
-    imgEl.removeAttribute("src");
-    carryThumb.removeAttribute("src");
-    pinsLayer.innerHTML = "";
-    renderUI();
-    setStatus("");
+    session?.abort();
+    caps = {};
+    release(source);
+    source = null;
+    leave();
+  }
+  entry.addEventListener("click", () => {
+    session?.abort();
+    const ctrl = (session = new AbortController());
+    imageCapabilities(ctrl.signal)
+      .then((info) => {
+        if (!ctrl.signal.aborted) {
+          caps = info;
+          render();
+        }
+      })
+      .catch(() => {});
+  });
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) wipeMemory();
+  });
+  dialog.addEventListener("cancel", (e) => {
+    if (!permission.hidden || job) {
+      e.preventDefault();
+      cancel();
+    } else wipeMemory();
+  });
+
+  function enter(next) {
+    leave();
+    tool = next;
+    mode = tool.mode;
+    portrait = tool.panel === "portrait";
+    globalEdit = false;
+    color = "";
+    engine = tool.panel === "custom" ? "light" : "local";
+    for (const input of dialog.querySelectorAll("input[type=range],input[type=color]"))
+      input.value = input.defaultValue;
+    field("size").value = "original";
+    const size = fitImageDimensions(source.width, source.height, 1536);
+    mask.canvas.width = size.width;
+    mask.canvas.height = size.height;
+    home.hidden = true;
+    work.hidden = false;
+    dialog.classList.add("editing");
+    q("#imageStudioTitle").textContent = tool.title;
+    q(".st-caption h3").textContent = tool.title;
+    btn("back").hidden = btn("pick").hidden = false;
+    render();
+    paint();
+    if (portrait) chooseColor(BACKGROUNDS.blue);
   }
 
-  function renderPins() {
-    pinsLayer.innerHTML = session.pins
-      .map(
-        (pin, idx) =>
-          `<button type="button" class="studio-pin" data-st-remove-pin="${idx}" style="left:${(pin.x * 100).toFixed(2)}%;top:${(pin.y * 100).toFixed(2)}%" aria-label="移除标记 ${idx + 1}">${idx + 1}</button>`
-      )
-      .join("");
-    clearPinsBtn.hidden = session.pins.length === 0;
-  }
-
-  function renderUI() {
-    const tool = session.toolId ? getTool() : null;
-    const isHome = session.view === "home";
-    const isUpload = session.view === "upload";
-    const isEdit = session.view === "edit";
-    const isResult = session.view === "result";
-
-    titleEl.textContent = isHome ? "图片处理" : tool?.title || "图片处理";
-    backBtn.hidden = isHome;
-
-    homeView.hidden = !isHome;
-    uploadView.hidden = !isUpload;
-    workView.hidden = !(isEdit || isResult);
-
-    if (isHome) {
-      const hasCarry = Boolean(session.workingBlob && session.workingUrl);
-      carryBanner.hidden = !hasCarry;
-      if (hasCarry) carryThumb.src = session.workingUrl;
-    }
-
-    if (isUpload && tool) {
-      const hints = {
-        watermark: "选图后自动去水印并保留原配文 · 不保存",
-        erase: "选图后轻点要去掉的人或杂物 · 不保存",
-        idphoto: "支持换蓝/白/红底与自然去小瑕疵 · 不保存",
-        custom: "选图后用一句话说明修改需求 · 不保存"
-      };
-      uploadHint.textContent = hints[tool.id] || "仅临时处理，不保存";
-    }
-
-    if (isEdit && tool) {
-      imgEl.src = session.workingUrl;
-      controlsBox.hidden = session.busy || tool.autoRun;
-      resultBar.hidden = true;
-      errorActions.hidden = true;
-      pinsLayer.hidden = !tool.allowPins;
-      imgFrame.classList.toggle("is-pinnable", Boolean(tool.allowPins && !session.busy));
-
-      pinBar.hidden = !tool.allowPins;
-      if (tool.id === "erase") {
-        pinHint.textContent = session.pins.length
-          ? `已标记 ${session.pins.length} 处（点红点可取消）`
-          : "轻点照片标记要去掉的人或物（不标则自动消背景路人）";
-        instructionInput.hidden = false;
-        instructionInput.placeholder = "补充说明（可选），如：去掉右边的人";
-        runBtn.textContent = "开始消除";
-      } else if (tool.id === "idphoto") {
-        pinHint.textContent = session.pins.length
-          ? `已标记 ${session.pins.length} 处小瑕疵（点红点可取消）`
-          : "可选：轻点照片标出要修的小瑕疵（不改五官）";
-        instructionInput.hidden = true;
-        runBtn.textContent = "开始处理";
-      } else if (tool.id === "custom") {
-        instructionInput.hidden = false;
-        instructionInput.placeholder = "输入想怎么改，例如：去掉眼镜反光";
-        runBtn.textContent = "开始修图";
-      }
-
-      bgPicker.hidden = tool.id !== "idphoto";
-      ideasBox.hidden = tool.id !== "custom";
-      renderPins();
-    }
-
-    if (isResult) {
-      imgEl.src = session.showingOrig ? session.workingUrl : session.resultUrl;
-      controlsBox.hidden = true;
-      resultBar.hidden = false;
-      errorActions.hidden = true;
-      pinsLayer.hidden = true;
-      imgFrame.classList.remove("is-pinnable");
-      toggleOrigBtn.textContent = session.showingOrig ? "查看结果" : "查看原图";
-    }
-
-    loadingOverlay.hidden = !session.busy;
-  }
-
-  function enterTool(toolId) {
-    session.toolId = toolId;
-    session.pins = [];
-    session.bgColor = "keep";
-    instructionInput.value = "";
-    dialog.querySelectorAll("[data-st-bg]").forEach((btn) => {
-      btn.classList.toggle("is-active", btn.dataset.stBg === "keep");
-    });
-    setStatus("");
-
-    if (session.workingBlob && session.workingUrl) {
-      session.view = "edit";
-      renderUI();
-      if (getTool(toolId).autoRun) {
-        processImage();
-      }
-    } else {
-      session.view = "upload";
-      renderUI();
-    }
-  }
-
-  async function loadBlobIntoSession(blob) {
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
+  file.addEventListener("change", async () => {
+    const input = file.files[0],
+      next = choice || tool;
+    file.value = "";
+    choice = null;
+    if (!input || !next || !session) return;
+    const owner = session,
+      seq = ++loadSeq;
+    if (input.size > 40 * 1024 * 1024) return toast("文件超过 40 MB，请先压缩。");
+    const url = URL.createObjectURL(input);
     try {
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = () => reject(new Error("图片读取失败"));
-        img.src = url;
-      });
-    } catch (error) {
-      URL.revokeObjectURL(url);
-      setStatus("图片读取失败，请换一张重试。", "error");
-      return;
-    }
-
-    const { width, height } = fitImageDimensions(
-      img.naturalWidth || img.width,
-      img.naturalHeight || img.height,
-      2048
-    );
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    canvas.getContext("2d").drawImage(img, 0, 0, width, height);
-    const normalizedBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.93));
-    canvas.width = 1;
-    canvas.height = 1;
-
-    if (!normalizedBlob) {
-      URL.revokeObjectURL(url);
-      setStatus("图片读取失败，请换一张重试。", "error");
-      return;
-    }
-
-    revokeUrl("workingUrl");
-    revokeUrl("resultUrl");
-    session.workingUrl = url;
-    session.workingBlob = normalizedBlob;
-    session.workingImg = img;
-    session.workingW = width;
-    session.workingH = height;
-    session.resultBlob = null;
-    session.pins = [];
-    session.showingOrig = false;
-    setStatus("");
-
-    session.view = "edit";
-    renderUI();
-    if (getTool().autoRun) {
-      processImage();
-    }
-  }
-
-  async function processImage() {
-    if (!session.workingBlob || session.busy) return;
-    const tool = getTool();
-    const instruction = instructionInput.value.trim();
-
-    if (tool.id === "custom" && !instruction) {
-      setStatus("请输入一句你想怎么修图，或点一下快捷灵感。", "error");
-      instructionInput.focus();
-      return;
-    }
-
-    const seq = ++session.requestSeq;
-    session.busy = true;
-    session.showingOrig = false;
-    loadingText.textContent = tool.id === "watermark" ? "正在去除水印…" : "正在处理图片…";
-    setStatus("");
-    errorActions.hidden = true;
-    renderUI();
-
-    try {
-      const form = new FormData();
-      form.append("tool", tool.id);
-      form.append("image", session.workingBlob, "input.jpg");
-      if (instruction) form.append("instruction", instruction);
-      if (tool.id === "idphoto") form.append("bgColor", session.bgColor);
-      if (tool.allowPins && session.pins.length > 0 && session.workingImg) {
-        form.append("pins", JSON.stringify(session.pins));
-        const guideBlob = await renderGuideImageBlob(
-          session.workingImg,
-          session.workingW,
-          session.workingH,
-          session.pins
-        );
-        if (guideBlob) form.append("guide", guideBlob, "guide.jpg");
-      }
-
-      const resp = await fetch("/api/image/edit", {
-        method: "POST",
-        credentials: "same-origin",
-        body: form
-      });
-
-      if (seq !== session.requestSeq) return;
-
-      if (!resp.ok) {
-        const errPayload = await resp.json().catch(() => null);
-        throw new Error(errPayload?.error || `处理失败（HTTP ${resp.status}）`);
-      }
-
-      const outBlob = await resp.blob();
-      if (seq !== session.requestSeq) return;
-
-      revokeUrl("resultUrl");
-      session.resultBlob = outBlob;
-      session.resultUrl = URL.createObjectURL(outBlob);
-      session.busy = false;
-      session.view = "result";
-      renderUI();
-    } catch (error) {
-      if (seq !== session.requestSeq) return;
-      session.busy = false;
-      renderUI();
-      if (tool.autoRun) {
-        controlsBox.hidden = true;
-        errorActions.hidden = false;
-      }
-      setStatus(error.message || "处理失败，请重试。", "error");
-    }
-  }
-
-  async function saveResult() {
-    if (!session.resultBlob || !session.resultUrl) return;
-    const ext = session.resultBlob.type.includes("png") ? "png" : "jpg";
-    const file = new File([session.resultBlob], `weekday-${session.toolId || "edit"}-${Date.now()}.${ext}`, {
-      type: session.resultBlob.type || "image/jpeg"
-    });
-
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file] });
-        return;
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-      }
-    }
-
-    const link = document.createElement("a");
-    link.href = session.resultUrl;
-    link.download = file.name;
-    link.click();
-  }
-
-  async function continueEditingResult() {
-    if (!session.resultBlob) return;
-    const nextBlob = session.resultBlob;
-    const url = URL.createObjectURL(nextBlob);
-    const img = new Image();
-    try {
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = reject;
-        img.src = url;
-      });
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      if (seq !== loadSeq || owner.signal.aborted || !dialog.open) return;
+      const w = img.naturalWidth,
+        h = img.naturalHeight;
+      if (w * h > 16777216 || Math.max(w, h) > 8192)
+        return toast("超出本机编辑上限，请选用 1600 万像素以内、长边不超过 8192 的照片。");
+      const ctx = canvas2d(w, h);
+      ctx.drawImage(img, 0, 0);
+      release(source);
+      source = ctx.canvas;
+      enter(next);
     } catch {
+      if (seq === loadSeq && !owner.signal.aborted) toast("无法打开这张图片，请换用 JPG、PNG 或 WebP。");
+    } finally {
       URL.revokeObjectURL(url);
-      return;
     }
+  });
 
-    revokeUrl("workingUrl");
-    revokeUrl("resultUrl");
-    session.workingUrl = url;
-    session.workingBlob = nextBlob;
-    session.workingImg = img;
-    session.workingW = img.naturalWidth || img.width;
-    session.workingH = img.naturalHeight || img.height;
-    session.resultBlob = null;
-    session.pins = [];
-    session.showingOrig = false;
-    session.toolId = "";
-    session.view = "home";
-    setStatus("");
-    renderUI();
+  function crop() {
+    return portraitCrop(
+      source.width,
+      source.height,
+      field("size").value,
+      value("scale") / 100,
+      value("x") / 100,
+      value("y") / 100,
+    );
+  }
+  function fit() {
+    if (!tool || !stage.clientHeight) return;
+    const scale = Math.min(stage.clientWidth / view.canvas.width, stage.clientHeight / view.canvas.height) * zoom;
+    const w = view.canvas.width * scale,
+      h = view.canvas.height * scale;
+    const limit = (a, max) => Math.min(Math.max(0, max), Math.max(-Math.max(0, max), a));
+    dx = limit(dx, (w - stage.clientWidth) / 2);
+    dy = limit(dy, (h - stage.clientHeight) / 2);
+    Object.assign(frame.style, {
+      width: w + "px",
+      height: h + "px",
+      transform: "translate(" + dx + "px," + dy + "px)",
+    });
+  }
+  new ResizeObserver(fit).observe(stage);
+  function drawMask() {
+    const { width, height } = mask.canvas;
+    mask.clearRect(0, 0, width, height);
+    if (portrait && originalMatte) mask.drawImage(originalMatte, 0, 0, width, height);
+    for (const op of ops) paintStroke(mask, op);
+    if (drag?.op) paintStroke(mask, drag.op);
+  }
+  function paint() {
+    if (!tool) return;
+    drawMask();
+    const cut = portrait && (!result || compare) ? crop() : null;
+    const base = result || source;
+    const w = cut ? cut[6] : base.width,
+      h = cut ? cut[7] : base.height;
+    const size = fitImageDimensions(w, h, 1536);
+    if (view.canvas.width !== size.width || view.canvas.height !== size.height) {
+      view.canvas.width = size.width;
+      view.canvas.height = size.height;
+    }
+    view.clearRect(0, 0, size.width, size.height);
+    if (cut) drawPortrait(view, source, mask.canvas, compare ? null : color, cut);
+    else view.drawImage(compare ? source : base, 0, 0, size.width, size.height);
+    mask.canvas.style.opacity = portrait || compare || globalEdit || result ? "0" : ".52";
+    q(".st-tag").textContent =
+      (compare ? "原图" : result ? "效果" : portrait ? "预览" : "底图") + " · " + w + " × " + h;
+    fit();
   }
 
-  fileInput.addEventListener("change", () => {
-    const file = fileInput.files && fileInput.files[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setStatus("请选择图片文件。", "error");
-      return;
-    }
-    loadBlobIntoSession(file);
-  });
+  function render() {
+    if (!tool) return;
+    const custom = tool.panel === "custom",
+      retouch = tool.panel === "portrait" && !portrait;
+    const editing = !result,
+      canDraw = !globalEdit && (!portrait || !!color);
+    const mark = (k, active) => btn(k).setAttribute("aria-pressed", String(active));
+    q(".st-fields").hidden = q(".st-bottom").hidden = !editing;
+    q(".st-result").hidden = editing;
+    btn("save").hidden = !result && !portrait;
+    group("id").hidden = tool.panel !== "portrait";
+    btn("back").setAttribute("aria-label", result ? "返回工具并放弃当前效果" : "返回工具");
+    group("portrait").hidden = !portrait;
+    group("crop").hidden = field("size").value === "original";
+    group("custom").hidden = group("scope").hidden = !custom;
+    group("engine").hidden = tool.panel !== "repair";
+    group("light").hidden = engine !== "light";
+    field("instruction").hidden = engine !== "cloud";
+    btn("detect").hidden = !tool.detect || !caps.detect;
+    group("modes").hidden = !canDraw;
+    btn("point").hidden = !tool.point;
+    btn("box").hidden = portrait || retouch;
+    btn("pen").innerHTML = icon("pen") + (portrait ? "保留人物" : "涂抹");
+    btn("subtract").innerHTML = icon("eraser") + (portrait ? "去掉背景" : "擦除");
+    group("brush").hidden = !canDraw || !["pen", "subtract"].includes(mode);
+    for (const k of ["pen", "point", "box", "subtract"]) mark(k, mode === k && !pan);
+    for (const [k, v] of Object.entries({
+      all: globalEdit,
+      local: !globalEdit,
+      device: engine === "local",
+      cloud: engine === "cloud",
+      prompt: engine === "cloud",
+      light: engine === "light",
+      bg: portrait,
+      retouch,
+      pan,
+    }))
+      mark(k, v);
+    for (const b of dialog.querySelectorAll("[data-bg]"))
+      b.setAttribute("aria-pressed", String((BACKGROUNDS[b.dataset.bg] || "") === color));
+    for (const r of dialog.querySelectorAll('input[type="range"]'))
+      r.nextElementSibling.value = r.value + (r === field("radius") ? " px" : "");
+    btn("zoom").textContent = zoom + "×";
+    btn("pan").disabled = zoom === 1;
+    btn("undo").disabled = !result && (globalEdit || !ops.length);
+    btn("redo").disabled = !!result || globalEdit || !future.length;
+    btn("clear").hidden = globalEdit || (portrait && !color);
+    btn("clear").disabled = !ops.length;
+    btn("clear").textContent = portrait ? "重置轮廓" : "清空选区";
+    btn("apply").textContent = portrait
+      ? "应用证件照"
+      : engine === "light"
+        ? "预览调光"
+        : engine === "cloud"
+          ? "云端处理"
+          : retouch
+            ? "修补瑕疵"
+            : "消除选区";
+    q(".st-caption small").textContent = tool.intro;
+    const tip = pan
+      ? "拖动画面，点手掌返回编辑"
+      : portrait
+        ? color
+          ? "底色实时预览，可涂抹修正轮廓"
+          : "保留原底，可调整尺寸"
+        : globalEdit
+          ? "全图修改会影响整张照片"
+          : mode === "point"
+            ? "轻点目标，橙色区域可继续修正"
+            : mode === "box"
+              ? "拖出方框，框住要修改的部分"
+              : mode === "subtract"
+                ? "擦掉多选的部分"
+                : "涂抹要修改的位置";
+    const cloud = engine === "cloud";
+    btn("apply").disabled = cloud && !caps.configured;
+    q(".st-hint").textContent =
+      cloud && !caps.configured ? "云端未配置或无权限，请使用本地功能。" : tip + " · " + (cloud ? "云端" : "本机");
+    frame.style.cursor = pan ? "grab" : canDraw && editing ? "crosshair" : "default";
+  }
 
-  imgFrame.addEventListener("click", (evt) => {
-    if (session.view !== "edit" || session.busy) return;
-    const tool = getTool();
-    if (!tool.allowPins) return;
-
-    const removeBtn = evt.target.closest("[data-st-remove-pin]");
-    if (removeBtn) {
-      const idx = Number(removeBtn.dataset.stRemovePin);
-      if (Number.isInteger(idx)) {
-        session.pins.splice(idx, 1);
-        renderUI();
+  function commit(op) {
+    for (const item of future) release(item.bitmap);
+    future = [];
+    ops.push(op);
+    render();
+    paint();
+  }
+  async function infer(point, signal) {
+    if (!model || modelKind !== !!point) {
+      model?.close();
+      model = null;
+      const task = await loadSegmenter(!!point, signal);
+      if (signal.aborted) {
+        task.close();
+        signal.throwIfAborted();
       }
+      model = task;
+      modelKind = !!point;
+    }
+    return segment(model, source, point);
+  }
+  function chooseColor(next) {
+    if (!next || originalMatte) {
+      color = next;
+      render();
+      paint();
       return;
     }
+    run("正在本机提取人像…", async (signal) => {
+      try {
+        originalMatte = await infer(null, signal);
+      } catch {
+        signal.throwIfAborted();
+        const full = canvas2d(1, 1);
+        full.fillRect(0, 0, 1, 1);
+        originalMatte = full.canvas;
+        toast("未识别到人像，已保留原图。请用「去掉背景」涂抹背景。");
+      }
+      color = next;
+      mode = originalMatte.width === 1 ? "subtract" : "pen";
+      paint();
+    });
+  }
 
-    if (session.pins.length >= 8) {
-      setStatus("最多标记 8 处，可先点红点取消多余标记。", "error");
+  function coords(e) {
+    const rect = frame.getBoundingClientRect();
+    const limit = (x) => Math.max(0, Math.min(1, x));
+    const x = limit((e.clientX - rect.left) / rect.width),
+      y = limit((e.clientY - rect.top) / rect.height);
+    if (!portrait) return [x, y];
+    const [cx, cy, w, h] = crop();
+    return [(cx + x * w) / source.width, (cy + y * h) / source.height];
+  }
+  frame.onpointerdown = (e) => {
+    if (job || drag || !e.isPrimary || e.button !== 0) return;
+    if (pan) {
+      drag = { dx: e.clientX - dx, dy: e.clientY - dy };
+      frame.setPointerCapture(e.pointerId);
       return;
     }
-    const rect = imgEl.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const x = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (evt.clientY - rect.top) / rect.height));
-    session.pins.push({ x, y });
-    setStatus("");
-    renderUI();
-  });
-
-  dialog.addEventListener("click", (evt) => {
-    const toolBtn = evt.target.closest("[data-st-tool]");
-    if (toolBtn) {
-      enterTool(toolBtn.dataset.stTool);
+    if (result || globalEdit || compare || (portrait && !color)) return;
+    const p = coords(e);
+    if (mode === "point") {
+      if (ops.filter((op) => op.bitmap).length >= 8) return toast("最多选取 8 个目标，请先处理当前选区。");
+      return run("正在本机识别目标…", async (signal) => {
+        try {
+          const bitmap = await infer({ x: p[0], y: p[1] }, signal);
+          if (signal.aborted) {
+            release(bitmap);
+            return;
+          }
+          commit({ bitmap });
+        } catch {
+          signal.throwIfAborted();
+          mode = "pen";
+          throw Error("没有识别到清晰目标，请手动涂抹。");
+        }
+      });
+    }
+    const radius =
+      (value("radius") / frame.getBoundingClientRect().width) * (portrait ? crop()[2] / source.width : 1);
+    drag = { op: { kind: mode, radius, points: [p] } };
+    frame.setPointerCapture(e.pointerId);
+    drawMask();
+  };
+  frame.onpointermove = (e) => {
+    if (!drag || !e.isPrimary) return;
+    if (drag.op) {
+      drag.op.points.push(coords(e));
+      if (portrait) paint();
+      else drawMask();
+    } else {
+      dx = e.clientX - drag.dx;
+      dy = e.clientY - drag.dy;
+      fit();
+    }
+  };
+  frame.onpointerup = (e) => {
+    if (!drag || !e.isPrimary) return;
+    const op = drag.op;
+    drag = null;
+    if (op) {
+      op.points.push(coords(e));
+      if (op.kind === "box" && op.points.at(-1).some((x, i) => Math.abs(x - op.points[0][i]) < 0.001)) {
+        toast("请拖动框选，或切换到涂抹。");
+        drawMask();
+        return;
+      }
+      commit(op);
+    }
+  };
+  frame.onpointercancel = () => {
+    drag = null;
+    paint();
+  };
+  frame.onlostpointercapture = () => {
+    if (drag) {
+      drag = null;
+      paint();
+    }
+  };
+  const compareBtn = btn("compare");
+  function comparing(active) {
+    compare = active;
+    paint();
+  }
+  compareBtn.onpointerdown = (e) => {
+    compareBtn.setPointerCapture(e.pointerId);
+    comparing(true);
+  };
+  compareBtn.onlostpointercapture = () => comparing(false);
+  compareBtn.onkeydown = (e) => {
+    if ([" ", "Enter"].includes(e.key)) comparing(true);
+  };
+  compareBtn.onkeyup = compareBtn.onblur = () => comparing(false);
+  compareBtn.oncontextmenu = (e) => e.preventDefault();
+  function consent(detect, action) {
+    if (!caps.configured) return toast("请先配置云端服务并检查账号权限。");
+    const name = { dashscope: "阿里云百炼", gemini: "Google Gemini", openai: "OpenAI" }[caps.provider];
+    const area = detect
+      ? "照片缩略图，用于定位候选水印"
+      : globalEdit
+        ? "整张照片和修图要求"
+        : "选区、周边画面和修图要求，选区较大时可能包含全图";
+    q(".st-permission p").textContent = "将向" + name + "发送" + area + "。服务商可能计费，并按其政策处理数据。";
+    permission.hidden = false;
+    requestConsent = action;
+    work.inert = true;
+    q(".st-head").inert = true;
+    q(".st-controls").inert = true;
+    btn("cancel").focus();
+  }
+  function locate() {
+    if (ops.some((op) => op.detected)) return toast("已有识别结果，请调整选区或清空后再次识别。");
+    consent(true, () =>
+      run("正在定位水印…", async (signal) => {
+        const boxes = await detectWatermarks(source, signal);
+        signal.throwIfAborted();
+        if (!boxes.length) throw Error("未找到明确的水印，请手动框选。");
+        const bitmap = canvas2d(mask.canvas.width, mask.canvas.height);
+        for (const [a, b, c, d] of boxes)
+          paintStroke(bitmap, {
+            kind: "box",
+            points: [
+              [a / 1000, b / 1000],
+              [c / 1000, d / 1000],
+            ],
+          });
+        commit({ bitmap: bitmap.canvas, detected: true });
+        toast("已选中候选区域，请检查是否包含原图配文。");
+      }),
+    );
+  }
+  function portraitOutput() {
+    const rect = crop(),
+      ctx = canvas2d(rect[6], rect[7]);
+    drawPortrait(ctx, source, mask.canvas, color, rect);
+    return ctx.canvas;
+  }
+  function apply() {
+    if (portrait) {
+      if (!color && field("size").value === "original") return toast("请选择新底色或尺寸。");
+      result = portraitOutput();
+      resetZoom();
+      render();
+      paint();
       return;
     }
+    if (!globalEdit && !ops.length) return toast("请先在照片上选择修改范围。");
+    const instruction = field("instruction").value.trim();
+    if (engine === "light" && !value("brightness") && !value("contrast")) return toast("请调整亮度或对比度。");
+    if (tool.panel === "custom" && engine === "cloud" && !instruction) return toast("请输入修图要求。");
+    const process = () =>
+      run(engine === "cloud" ? "云端处理中…" : "正在本机处理…", async (signal) => {
+        const output = await editImage({
+          source,
+          selection: globalEdit ? null : mask,
+          tool: tool.id,
+          engine,
+          provider: caps.provider,
+          instruction,
+          brightness: value("brightness"),
+          contrast: value("contrast"),
+          signal,
+        });
+        if (signal.aborted) {
+          release(output);
+          return;
+        }
+        result = output;
+        resetZoom();
+        paint();
+      });
+    if (engine === "cloud") consent(false, process);
+    else process();
+  }
+  function adjust() {
+    release(result);
+    result = null;
 
-    if (evt.target.closest("[data-st-back]")) {
-      if (session.busy) return;
-      session.toolId = "";
-      session.view = "home";
-      session.pins = [];
-      setStatus("");
-      renderUI();
+    resetZoom();
+    render();
+    paint();
+  }
+  async function save() {
+    const owner = session;
+    let tmp;
+    try {
+      if (!result && portrait) tmp = portraitOutput();
+      if (!result && !tmp) return;
+      const blob = await blobOf(result || tmp);
+      if (owner.signal.aborted) return;
+      const out = new File([blob], "weekday-" + Date.now() + ".png", { type: "image/png" });
+      if (navigator.canShare?.({ files: [out] })) {
+        await navigator.share({ files: [out] });
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = out.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch (e) {
+      if (e.name !== "AbortError") toast("保存失败，请重试。");
+    } finally {
+      release(tmp);
+    }
+  }
+
+  dialog.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled) return;
+    const k = b.dataset.act;
+    if (k === "stop" || k === "cancel") {
+      cancel();
       return;
     }
-
-    if (evt.target.closest("[data-st-clear-carry]")) {
+    if (k === "confirm") {
+      const action = requestConsent;
+      cancel();
+      action?.();
+      return;
+    }
+    if (b.hasAttribute("data-close-dialog")) {
       wipeMemory();
       return;
     }
-
-    if (evt.target.closest("[data-st-pick]")) {
-      if (session.busy) return;
-      fileInput.value = "";
-      fileInput.click();
+    if (job || !permission.hidden) return;
+    if (b.dataset.tool) {
+      choice = STUDIO_TOOLS.find((t) => t.id === b.dataset.tool);
+      if (source) enter(choice);
+      else file.click();
       return;
     }
-
-    if (evt.target.closest("[data-st-clear-pins]")) {
-      session.pins = [];
-      setStatus("");
-      renderUI();
+    if (k === "forget") {
+      release(source);
+      source = null;
+      leave();
       return;
     }
-
-    const bgBtn = evt.target.closest("[data-st-bg]");
-    if (bgBtn) {
-      session.bgColor = bgBtn.dataset.stBg;
-      dialog.querySelectorAll("[data-st-bg]").forEach((btn) => {
-        btn.classList.toggle("is-active", btn === bgBtn);
-      });
+    if (!tool) return;
+    if (b.dataset.bg) return chooseColor(BACKGROUNDS[b.dataset.bg] || "");
+    if (k === "back") return leave();
+    if (k === "pick") {
+      choice = tool;
+      file.click();
       return;
     }
-
-    const ideaBtn = evt.target.closest("[data-st-idea]");
-    if (ideaBtn) {
-      const text = ideaBtn.dataset.stIdea;
-      const cur = instructionInput.value.trim();
-      instructionInput.value = cur ? `${cur}，${text}` : text;
-      setStatus("");
+    if (k === "save") return save();
+    if (k === "detect") return locate();
+    if (k === "apply") return apply();
+    if (k === "adjust" || (k === "undo" && result)) return adjust();
+    if (k === "continue") {
+      release(source);
+      source = result;
+      result = null;
+      leave();
       return;
     }
-
-    if (evt.target.closest("[data-st-run]") || evt.target.closest("[data-st-retry]")) {
-      processImage();
-      return;
+    if (k === "zoom") {
+      zoom = zoom === 4 ? 1 : zoom * 2;
+      dx = dy = 0;
+      pan = false;
     }
-
-    if (evt.target.closest("[data-st-save]")) {
-      saveResult();
-      return;
+    if (k === "pan") pan = !pan;
+    if (k === "undo" && ops.length) future.push(ops.pop());
+    if (k === "redo" && future.length) ops.push(future.pop());
+    if (k === "clear") {
+      future.push(...ops.reverse());
+      ops = [];
     }
-
-    if (evt.target.closest("[data-st-continue]")) {
-      continueEditingResult();
-      return;
+    if (["pen", "subtract", "box", "point"].includes(k)) {
+      mode = k;
+      pan = false;
     }
-
-    if (evt.target.closest("[data-st-toggle-orig]")) {
-      if (!session.workingUrl || !session.resultUrl) return;
-      session.showingOrig = !session.showingOrig;
-      renderUI();
+    if (k === "bg" || k === "retouch") {
+      if (portrait === (k === "bg")) return;
+      clearOps();
+      portrait = k === "bg";
+      mode = "pen";
+      resetZoom();
     }
+    if (k === "all" || k === "local") {
+      globalEdit = k === "all";
+      resetZoom();
+    }
+    if (k === "light" || k === "device") engine = k === "light" ? "light" : "local";
+    if (k === "cloud" || k === "prompt") engine = "cloud";
+    render();
+    paint();
   });
-
-  dialog.addEventListener("close", () => {
-    wipeMemory();
+  dialog.addEventListener("input", (e) => {
+    if (!tool || job || e.target === file || e.target === field("instruction")) return;
+    if (e.target === field("color")) return chooseColor(e.target.value);
+    render();
+    if (portrait) paint();
   });
-
   return { wipeMemory };
 }

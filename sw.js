@@ -1,4 +1,4 @@
-const APP_VERSION = "20261226.studio.1";
+const APP_VERSION = "20261230.studio.2";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
@@ -10,6 +10,11 @@ const STATIC_ASSETS = [
   "./scripts/views/desktop.js",
   "./scripts/utils/image-studio.js",
   "./scripts/views/image-studio.js",
+  "./scripts/views/studio-shell.js",
+  "./scripts/services/image-edit.js",
+  "./scripts/utils/image-segment.js",
+  "./scripts/utils/local-inpaint.js",
+  "./scripts/utils/repair-worker.js",
   "./scripts/services/botanical.js",
   "./styles/lifestyle.css",
   "./styles/repeat.css",
@@ -87,6 +92,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Vision assets are optional, large and immutable for the lifetime of this version.
+  if (requestUrl.pathname.startsWith("/assets/vision/")) {
+    event.respondWith(caches.open(CACHE_NAME).then(async cache =>
+      (await cache.match(event.request)) || networkFirst(event.request)));
+    return;
+  }
   event.respondWith(networkFirst(event.request));
 });
 

@@ -194,28 +194,34 @@ git push origin main
 
 本地测试：`node --test tests/*.test.mjs`（Node 24，recovery测试使用内存SQLite）；`tests/recovery-browser.mjs`为虚构账号模拟接口交互测试。部署需要单独授权；生产D1迁移、管理员ID绑定、Secret配置、Pages部署及真机验收均尚未执行。密钥轮换使未消费恢复码不可解密，需要清理待处理申请后重新申请；不得打印恢复码或密钥到日志。
 
-## 图片处理（临时隐私处理・不落库）
+## 图片处理
 
-在「我的」中提供统一入口 **图片处理**，面向多用户场景设计为**全程不保存、关闭即清除、其他用户完全不可见**，包含四大场景：
+入口在「我的 → 图片处理」。手机下方和桌面右侧提供同一套编辑操作。涂抹或框选后可以擦除多选部分、撤销、重做、缩放和平移。按住对比查看本步修改前的照片。「继续修图」将当前结果用作下一步底图，关闭编辑器会清空会话。
 
-- **去水印**：选图后自动识别并去除抖音/小红书/微博等平台水印，逐字保留原图配文。
-- **消路人 / 杂物**：轻点照片红点标记要去掉的人物或杂物（不标则自动消背景路人）；红点引导图仅用于视觉识别阶段定位，真正出图时传入干净原图，避免误删与红点残留。
-- **证件照处理**：支持换蓝/白/红底及点标去小瑕疵，强约束保持人物五官、发型与神态不变。
-- **自由修图**：一句话改图，支持结果页「继续修这张」连续多轮微调。
+- 去水印支持本地手工框选和涂抹。配置百炼后可先用云端识别候选框，检查或修正后再消除。大面积水印盖住配文时无法保证找回被遮挡的原文。
+- 消路人支持本机点选分割、追加和擦除。橙色选区包含边缘余量。补背景可能重复纹理或产生接缝，可调整选区或选择云端精修。
+- 证件照在本机抠图，切换红、白、蓝或自定义底色时复用同一张透明度蒙版。可以修正轮廓、保留原尺寸或裁成一寸（295 × 413）、二寸（413 × 579）。小瑕疵只在手动涂抹后修补。连续换底和修瑕时先应用一个效果，再点「继续修图」。
+- 自由修图默认局部，可切换到全图。本地调光提供亮度和对比度。文字修图需要配置云端服务，直传用户原始要求。
+- 原片上限 40 MB、16,777,216 像素、长边 8192。按浏览器解码方向工作，导出 PNG，保留当前工作图尺寸（证件照指定裁剪除外）。不保留 EXIF、HDR 或原始色彩配置。局部修改只合成蒙版覆盖区域，透明度为零的区域保留工作图像素。全图云端修改可能改变整张图的细节。
+- 本地修补在独立 Worker 上运行。人像分割与点选模型按需从本站加载，要求支持 WebAssembly SIMD 和 WebGL 的现代浏览器。首次使用可能需要下载约 12–18 MB，后续可复用缓存。模型失败时可以手动选择。
+- 只有确认云端操作后才提交图片。自动定位发送缩略图，局部处理发送选区附近的裁剪图和独立蒙版，较大范围可能包含整图。全图编辑发送整图的处理副本。本站不把图片或指令写入数据库或浏览器存储，第三方服务的处理和计费以服务商条款为准。
 
-接口为 `POST /api/image/edit`，复用现有会话鉴权（`requireSession`），全程纯内存处理且响应头强制 `Cache-Control: no-store, private`，不写入 D1、R2、KV 或本地存储。
+### 云端设置
 
-Cloudflare Pages 环境变量（阿里云百炼与 Gemini 二选一即可）：
+本地功能不需要模型密钥。可在 Cloudflare Pages 的服务端 Secret 中配置以下任一供应商，不要把密钥放入前端。没有配置时本地操作仍可用。
 
-- **方式一：阿里云百炼（推荐）**
-  - `DASHSCOPE_API_KEY`（必填，Secret）：阿里云百炼 API Key（`sk-...`）。
-  - `DASHSCOPE_MODEL`（可选）：默认 `qwen-image-2.0-pro`。
-  - `DASHSCOPE_VL_MODEL`（可选）：默认 `qwen3-vl-plus`（用于第一阶段精准识别文字/标记目标）。
-  - `DASHSCOPE_BASE_URL`（可选）：默认 `https://dashscope.aliyuncs.com`。
-- **方式二：Google Gemini**
-  - `GEMINI_API_KEY`（必填，Secret）：Google AI Studio API Key。
-  - `GEMINI_MODEL`（可选）：默认 `gemini-2.5-flash-image`。
-  - `GEMINI_BASE_URL`（可选）：默认 `https://generativelanguage.googleapis.com`。
-- **通用可选配置**
-  - `IMAGE_EDIT_PROVIDER` / `WATERMARK_PROVIDER`（可选）：显式指定 `dashscope` 或 `gemini`。
-  - `IMAGE_EDIT_ALLOWED_PHONES` / `WATERMARK_ALLOWED_PHONES`（可选）：逗号分隔的手机号白名单；不配置则所有已登录账号均可使用。
+| IMAGE_EDIT_PROVIDER | Secret | 可选变量 |
+| --- | --- | --- |
+| dashscope | DASHSCOPE_API_KEY | DASHSCOPE_MODEL（默认 qwen-image-2.0-pro）、DASHSCOPE_VL_MODEL（仅自动定位，默认 qwen3-vl-plus）、DASHSCOPE_BASE_URL |
+| gemini | GEMINI_API_KEY | GEMINI_MODEL（默认 gemini-2.5-flash-image）、GEMINI_BASE_URL |
+| openai | OPENAI_API_KEY | OPENAI_IMAGE_MODEL（默认 gpt-image-2） |
+
+未指定供应商时按上表顺序匹配已配置的密钥。显式指定时不会回退到其他供应商。IMAGE_EDIT_ALLOWED_PHONES 可用逗号分隔手机号以限制云端访问，默认所有已登录账号可调用。仍兼容 WATERMARK_PROVIDER 和 WATERMARK_ALLOWED_PHONES。美图未接入。
+
+GET /api/image/edit 查询账号可用能力，POST 同路径采用 multipart。操作为 detect、watermark、erase、custom，局部操作必须传 mask 和 provider，只有 custom 可显式传 scope=all。OpenAI 使用透明选区，另两种服务通过独立黑白参考图引导。应用自行检查结果宽高比，消除工具另检查非选区的亮度偏差。前后端需同步更新，旧版无选区的消除请求会被拒绝，PWA 刷新后重试。
+
+### 扩展与验收
+
+工具目录位于 scripts/utils/image-studio.js 的 STUDIO_TOOLS。复用 repair、portrait 或 custom 面板的工具可登记默认选区模式、图标和点选能力。交互与工具栏分别在 scripts/views/image-studio.js 和 studio-shell.js。新云端操作需同时更新 functions/api/image/edit.js 的校验与供应商处理。随版本发布本地模块，无需远程加载扩展脚本。新增本地资源时更新 sw.js。
+
+使用 Node 24 运行 node --test tests/*.test.mjs。浏览器验收使用 node tests/image-studio-browser.mjs，通过 WEEKDAY_PLAYWRIGHT_PATH 和 WEEKDAY_BROWSER_EXECUTABLE 指定 Playwright 与浏览器路径，设置 WEEKDAY_WEBKIT=1 可切换 WebKit。脚本运行真实本地处理和合成，模拟账号与云端响应，截图写到 output/playwright/studio 或 studio-webkit。
