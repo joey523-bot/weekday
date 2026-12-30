@@ -87,3 +87,147 @@ test('scheduled dispatcher sees account-enabled countdown even while all per-dev
  let pending;await worker.scheduled({},f.env,{waitUntil(p){pending=p;}});await pending;
  assert.equal(f.sent.filter(p=>p.tag==='salary-daily-2026-10-21').length,2);
 });
+test('older clockout clients keep income settings and leave when updating a punch',async t=>{
+  const f=fixture(t);
+  const s=(await(await onRequestGet({env:f.env,request:f.req(null,'GET')})).json()).snapshot;
+  const earnings={checkin:false,lunchStart:'12:00',lunchEnd:'13:30',leave:[
+    {id:'l',from:'2026-12-14',to:'2026-12-14',kind:'paid',mode:'all'}
+  ]};
+  const put=async snapshot=>{
+    const res=await onRequestPut({env:f.env,request:f.req({baseRevision:f.revision(),snapshot},'PUT')});
+    assert.equal(res.status,200);
+  };
+  s.preferences.clockout={enabled:true,earnings};await put(s);
+  s.preferences.clockout={enabled:true,records:{'2026-12-15':'09:20'}};await put(s);
+  assert.deepEqual(f.snap().preferences.clockout.earnings,earnings);
+  assert.equal(f.snap().preferences.clockout.records['2026-12-15'],'09:20');
+  s.preferences.clockout.earnings={...earnings,leave:[]};await put(s);
+  assert.deepEqual(f.snap().preferences.clockout.earnings.leave,[]);
+});
+
+test('check-in and clock-out claims coexist, one per device, with live recheck',async t=>{
+  const f=fixture(t);
+  const {processClockoutAccount,CLOCKOUT_SELECT}=await import('../workers/salary-notifier/src/clockout.js');
+  const date='2026-12-14';
+  const record=()=>f.db.prepare(CLOCKOUT_SELECT).get();
+  const set=c=>f.db.prepare('UPDATE account_sync SET snapshot_data=?').run(JSON.stringify({preferences:{clockout:c}}));
+  const morning=new Date(date+'T10:00:20+08:00');
+  const out=new Date(date+'T16:30:00+08:00');
+  const clock={enabled:true,earnings:{leave:[{id:'a',from:date,to:date,mode:'end',minutes:120,kind:'paid'}]}};
+  set(clock);const stale=record();set({...clock,earnings:{checkin:false}});
+  await processClockoutAccount(stale,f.env,morning);
+  assert.equal(f.sent.length,0);
+  set(clock);
+  for(let i=0;i<2;i++)await processClockoutAccount(record(),f.env,morning);
+  assert.equal(f.sent.length,2);assert.ok(f.sent.every(s=>s.tag==='checkin-'+date));
+  set({...clock,records:{[date]:'09:30'}});
+  for(let i=0;i<2;i++)await processClockoutAccount(record(),f.env,out);
+  assert.equal(f.sent.length,4);assert.ok(f.sent.slice(2).every(s=>s.tag==='clockout-'+date));
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM clockout_deliveries WHERE status='sent'").get().n,4);
+});
+
+function clockoutSchedule(t) {
+  const f = fixture(t);
+  const date = '2026-12-14';
+  const due = Date.parse(date + 'T18:16:00+08:00');
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: due - 21000});
+  t.mock.method(webpush, 'setVapidDetails', () => {});
+  function update(changes = {}) {
+    const clockout = {enabled: true, records: {[date]: '09:16'}, ...changes};
+    f.db.prepare("UPDATE account_sync SET revision=revision+1, snapshot_data=? WHERE user_id='u'")
+      .run(JSON.stringify({preferences: {clockout}}));
+  }
+  update();
+  // Return the scheduled job separately so the test can edit the plan during the wait.
+  async function schedule() {
+    let job;
+    const scheduledTime = Math.floor(Date.now() / 60000) * 60000;
+    await worker.scheduled({scheduledTime}, f.env, {waitUntil(promise) { job = promise; }});
+    return {job};
+  }
+  const claims = () => f.db.prepare('SELECT attempted_at, status FROM clockout_deliveries').all();
+  return {...f, date, due, update, schedule, claims};
+}
+
+test('18:15:39 tick waits until 18:16, reloads the revision and deduplicates overlapping ticks', async t => {
+  const f = clockoutSchedule(t);
+  const first = await f.schedule();
+  const overlap = await f.schedule();
+  f.update({pushEnabled: true});
+  t.mock.timers.tick(20999);
+  assert.deepEqual(f.claims(), []);
+  assert.equal(f.sent.length, 0);
+  t.mock.timers.tick(1);
+  await Promise.all([first.job, overlap.job]);
+  assert.equal(f.sent.length, 2);
+  assert.equal(new Set(f.sent.map(s => s.endpoint)).size, 2);
+  assert.ok(f.sent.every(s => s.tag === 'clockout-' + f.date && s.body.includes('18:16')));
+  assert.equal(f.claims().length, 2);
+  assert.ok(f.claims().every(c => c.attempted_at === new Date(f.due).toISOString() && c.status === 'sent'));
+  t.mock.timers.tick(39000);
+  await (await f.schedule()).job;
+  assert.equal(f.sent.length, 2);
+});
+
+test('a rescheduled departure cancels the old wait and is sent at the new time', async t => {
+  const f = clockoutSchedule(t);
+  const first = await f.schedule();
+  f.update({records: {[f.date]: '09:17'}});
+  t.mock.timers.tick(21000);
+  await first.job;
+  assert.deepEqual(f.claims(), []);
+  const next = await f.schedule();
+  t.mock.timers.tick(60000);
+  await next.job;
+  assert.equal(f.sent.length, 2);
+  assert.ok(f.sent.every(s => s.body.includes('18:17')));
+});
+
+test('disabling push, removing the punch or adding leave while waiting cancels delivery', async t => {
+  const f = clockoutSchedule(t);
+  const leave = [{id: 'day', from: f.date, to: f.date, mode: 'all', kind: 'paid'}];
+  for (const change of [{pushEnabled: false}, {enabled: false}, {records: {}}, {earnings: {leave}}]) {
+    f.update();
+    t.mock.timers.setTime(f.due - 21000);
+    const pending = await f.schedule();
+    f.update(change);
+    t.mock.timers.tick(21000);
+    await pending.job;
+    assert.deepEqual(f.claims(), []);
+    assert.equal(f.sent.length, 0);
+  }
+});
+
+test('more than a minute away skips waiting and a missed pre-check still delivers on the due tick', async t => {
+  const f = clockoutSchedule(t);
+  t.mock.timers.setTime(f.due - 60001);
+  await (await f.schedule()).job;
+  assert.deepEqual(f.claims(), []);
+  t.mock.timers.setTime(f.due + 39000);
+  await (await f.schedule()).job;
+  assert.equal(f.sent.length, 2);
+});
+
+test('partial legacy saves keep existing leave, preferences, punches and schedule; stale revisions fail',async t=>{
+  const f=fixture(t);
+  const original=(await (await onRequestGet({env:f.env,request:f.req(null,'GET')})).json()).snapshot;
+  const save=(clockout,rev=f.revision())=>onRequestPut({env:f.env,request:f.req({
+    baseRevision:rev,snapshot:{...original,preferences:{...original.preferences,clockout}}
+  },'PUT')});
+  const day='2026-12-14';
+  const clock={enabled:true,records:{[day]:'09:30'},dates:{[day]:{kind:'work',start:'09:00',end:'18:00'}},
+    earnings:{checkin:false,lunchStart:'12:00',lunchEnd:'13:30',leave:[{id:'saved',from:day,to:day,mode:'end',minutes:120,kind:'paid'}]}};
+  assert.equal((await save(clock)).status,200);
+  const before=f.revision();
+  for(const incoming of [null,{enabled:true},{earnings:null},{earnings:{leave:null,checkin:null}},{records:null,dates:null}]){
+    assert.equal((await save(incoming)).status,200);
+    assert.deepEqual(f.snap().preferences.clockout,clock);
+  }
+  assert.equal((await save({earnings:{leave:[]}},before)).status,409);
+  assert.deepEqual(f.snap().preferences.clockout,clock);
+  assert.equal((await save({earnings:{checkin:true}})).status,200);
+  assert.deepEqual(f.snap().preferences.clockout.earnings,{...clock.earnings,checkin:true});
+  assert.equal((await save({earnings:{leave:[]},records:{}})).status,200);
+  assert.deepEqual(f.snap().preferences.clockout.earnings.leave,[]);
+  assert.deepEqual(f.snap().preferences.clockout.records,{});
+});

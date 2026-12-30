@@ -1,4 +1,4 @@
-const APP_VERSION = "20261230.studio.2";
+const APP_VERSION = "20261230.weekday.1";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
@@ -35,6 +35,11 @@ const STATIC_ASSETS = [
   "./scripts/config.js",
   "./scripts/state.js",
   "./scripts/utils/clockout.js",
+  "./scripts/utils/work-plan.js",
+  "./scripts/utils/earnings.js",
+  "./scripts/views/earnings.js",
+  "./scripts/views/leave.js",
+  "./styles/earnings.css",
   "./scripts/views/clockout.js",
   "./scripts/utils/occurrence.js",
   "./scripts/utils/repeat.js",

@@ -30,7 +30,7 @@ export function createShell() {
             <article class="salary-snapshot">
               <div class="salary-snapshot__header">
                 <div>
-                  <p class="salary-snapshot__eyebrow">距离下次发薪</p>
+                  <p class="salary-snapshot__eyebrow">距离发薪</p>
                   <p id="salaryStatus">--</p>
                 </div>
               </div>
@@ -295,7 +295,7 @@ export function createShell() {
               <form id="salaryForm" class="stack-form">
                 <label class="field"><span class="field__label">发薪日</span><select id="salaryDaySelect" name="salaryDay" class="select"></select></label>
                 <div class="split-grid">
-                  <label class="field"><span class="field__label">收入</span><input id="salaryAmountInput" name="salaryAmount" class="input" type="text" placeholder="15,000 元" autocomplete="off" /></label>
+                  <label class="field"><span class="field__label">正常月薪（扣减前）</span><input id="salaryAmountInput" name="salaryAmount" class="input" type="text" placeholder="15,000 元" autocomplete="off" /></label>
                   <label class="field"><span class="field__label">账户</span><input id="salaryAccountInput" name="salaryAccount" class="input" type="text" placeholder="工资卡" autocomplete="off" /></label>
                 </div>
                 <button class="button button--primary button--block" type="submit">保存发薪设置</button>

@@ -225,3 +225,9 @@ GET /api/image/edit 查询账号可用能力，POST 同路径采用 multipart。
 工具目录位于 scripts/utils/image-studio.js 的 STUDIO_TOOLS。复用 repair、portrait 或 custom 面板的工具可登记默认选区模式、图标和点选能力。交互与工具栏分别在 scripts/views/image-studio.js 和 studio-shell.js。新云端操作需同时更新 functions/api/image/edit.js 的校验与供应商处理。随版本发布本地模块，无需远程加载扩展脚本。新增本地资源时更新 sw.js。
 
 使用 Node 24 运行 node --test tests/*.test.mjs。浏览器验收使用 node tests/image-studio-browser.mjs，通过 WEEKDAY_PLAYWRIGHT_PATH 和 WEEKDAY_BROWSER_EXECUTABLE 指定 Playwright 与浏览器路径，设置 WEEKDAY_WEBKIT=1 可切换 WebKit。脚本运行真实本地处理和合成，模拟账号与云端响应，截图写到 output/playwright/studio 或 studio-webkit。
+
+## 主分支开发和发布
+
+直接在最新的 `main` 开发。开始前先检查工作区和并行变更，运行 `git fetch origin main`，仅在可以快进时运行 `git merge --ff-only origin/main`。核对 Pages、通知 Worker 各自的生产提交，确认都在开发基线上。若有分叉或生产领先，先保留双方改动并合并测试。
+
+提交候选后，在仓库根目录使用 Node 24 运行 `node tools/check-main-release.mjs`。浏览器环境变量见图片处理验收说明。该命令检查分支、工作区、远端提交是否已包含，运行全量 Node 测试及收入、图片、打卡和更新回归，再检查一次远端。检查失败或测试期间远端变化时，先合并再重测。经授权使用 `git push origin main:main`，禁止强推。Pages 从主分支发布，核验生产提交与主分支一致，并在同一账号界面检查图片处理、实时收入和请假。仅在通知代码有变化且已授权时另行部署 Worker，记录生产对应的源码提交和回滚点。发布不得用未合入主分支的本地包替代同步。

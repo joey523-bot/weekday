@@ -67,7 +67,7 @@ try {
 
  await scenario('clockout setup, persistence, compact home and calculation',async(page,fixture)=>{
   await page.goto(origin);
-  await page.locator('[data-switch-view="settings"]').first().click();
+  await page.locator('[data-switch-view="settings"]:visible').first().click();
   await page.locator('[data-open-dialog="clockoutSettings"]').click();
   assert.equal(await page.locator('[name="w0-start"]').inputValue(),'09:00');
   assert.equal(await page.locator('[name="w0-end"]').inputValue(),'18:00');

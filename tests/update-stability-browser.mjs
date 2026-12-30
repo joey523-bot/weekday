@@ -70,7 +70,7 @@ try {
   await page.evaluate(()=>navigator.serviceWorker.ready);
   await page.reload();
   await page.waitForTimeout(800);
-  await page.locator('[data-switch-view="compose"]').first().click();
+  await page.locator('[data-switch-view="compose"]:visible').first().click();
   await page.fill('#reminderTitleInput','尚未保存的内容');
   const before=await page.evaluate(()=>JSON.stringify(localStorage));
   for(let i=0;i<5;i++) {await page.evaluate(()=>navigator.serviceWorker.dispatchEvent(new Event('controllerchange')));await page.waitForTimeout(200);}
@@ -81,11 +81,11 @@ try {
  });
  await scenario('explicit resource refresh remains usable and keeps account data',async(page)=>{
   await page.goto(origin);await page.evaluate(()=>navigator.serviceWorker.ready);
-  await page.locator('[data-switch-view="settings"]').first().click();
+  await page.locator('[data-switch-view="settings"]:visible').first().click();
   await page.click('[data-open-dialog="settingsHelp"]');
   const button=page.locator('#clearAppCacheButton');await button.waitFor();
   await Promise.all([page.waitForURL('**/?refresh=*'),button.click()]);
-  await page.locator('[data-switch-view="reminders"]').first().click();
+  await page.locator('[data-switch-view="reminders"]:visible').first().click();
   assert.match(await page.locator('#reminderList').innerText(),/测试事项一/);
   assert(await page.evaluate(()=>Boolean(navigator.serviceWorker.controller)));
  });

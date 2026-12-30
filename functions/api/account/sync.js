@@ -46,6 +46,7 @@ export async function onRequestPut(context) {
     if (!Object.hasOwn(snapshot.preferences || {}, 'clockout') && previous?.preferences?.clockout) {
       snapshot = {...snapshot,preferences:{...snapshot.preferences,clockout:previous.preferences.clockout}};
     }
+    snapshot = preserveEarnings(snapshot, previous);
     if (!isSnapshot(snapshot)) return badRequest("同步数据无效");
     const now = new Date().toISOString();
     const writes = await context.env.DB.batch([context.env.DB.prepare(
@@ -93,4 +94,29 @@ function parseSnapshot(value) {
   } catch {
     throw new Error("云端同步数据无效");
   }
+}
+
+// A client from before the income release serializes the clockout object
+// without earnings. Never let its ordinary punch erase a newer leave record.
+export function preserveEarnings(snapshot,previous) {
+  const previousClock = previous?.preferences?.clockout;
+  if (!previousClock) return snapshot;
+  const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+  const incoming = snapshot.preferences?.clockout;
+  // A partial snapshot can update one preference without erasing unrelated data.
+  const clockout = { ...previousClock, ...(isObject(incoming) ? incoming : {}) };
+  for (const key of ['records', 'dates']) {
+    if (previousClock[key] && !isObject(incoming?.[key])) clockout[key] = previousClock[key];
+  }
+  const prior = previousClock.earnings;
+  if (isObject(prior)) {
+    const patch = isObject(incoming?.earnings) ? incoming.earnings : {};
+    clockout.earnings = { ...prior, ...patch };
+    // Only an explicit array, including [] after a deliberate revocation, replaces leave.
+    if (Array.isArray(prior.leave) && !Array.isArray(patch.leave)) clockout.earnings.leave = prior.leave;
+    if (typeof prior.checkin === 'boolean' && typeof patch.checkin !== 'boolean') {
+      clockout.earnings.checkin = prior.checkin;
+    }
+  }
+  return { ...snapshot, preferences: { ...snapshot.preferences, clockout } };
 }

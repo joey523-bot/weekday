@@ -16,3 +16,52 @@ test('per-day device reservation prevents duplicate sends; live edits cancel del
  webpush.sendNotification=async()=>{sends++;};
  try {await processClockoutAccount(r,env,now);await processClockoutAccount(r,env,now);assert.equal(sends,1);claimed=false;changed=true;await processClockoutAccount(r,env,now);assert.equal(sends,1);assert.equal(claimed,false);}finally{webpush.sendNotification=old;}
 });
+
+test('scheduled minutes check only clock-out between five-minute ticks, including delayed callbacks', async t => {
+ const {default: worker} = await import('../workers/salary-notifier/src/index.js');
+ const now = Date.parse('2026-10-19T18:15:20+08:00');
+ t.mock.timers.enable({apis:['Date'], now});
+ t.mock.method(webpush, 'setVapidDetails', () => {});
+ const queries = [];
+ const sends = [];
+ t.mock.method(webpush, 'sendNotification', async (_subscription, payload) => sends.push(JSON.parse(payload)));
+ const r = record();
+ r.clockout.records['2026-10-19'] = '09:12';
+ const device = {installation_id:'test',endpoint:'fixture'};
+ let claimed = false;
+ const env = {DB:{prepare(sql) {
+   return {
+     bind() {return this;},
+     async all() {
+       queries.push(sql);
+       if (sql.includes('$.preferences.clockout.enabled')) return {results:[r]};
+       if (sql.includes('WHERE user_id=? AND enabled=1')) return {results:[device]};
+       return {results:[]};
+     },
+     async first() {return sql.includes('FROM account_sync') ? r : device;},
+     async run() {
+       if (!sql.startsWith('INSERT')) return {meta:{changes:1}};
+       const changes = claimed ? 0 : 1;
+       claimed = true;
+       return {meta:{changes}};
+     }
+   };
+ }}};
+ async function tick(time) {
+   queries.length = 0;
+   let job;
+   await worker.scheduled({scheduledTime:Date.parse(time)}, env, {waitUntil(p){job=p;}});
+   await job;
+   return queries.filter(sql => !sql.includes('WHERE user_id=? AND enabled=1'));
+ }
+ const minuteQueries = await tick('2026-10-19T18:12:00+08:00');
+ assert.equal(minuteQueries.length,1);
+ assert.match(minuteQueries[0],/preferences\.clockout\.enabled/);
+ assert.equal(sends.length,1);
+ assert.equal(sends[0].title,'可以打卡下班了');
+ const fullQueries = await tick('2026-10-19T18:15:00+08:00');
+ assert.equal(fullQueries.length,7);
+ assert.equal(fullQueries.filter(sql => sql.includes('$.preferences.clockout.enabled')).length,1);
+ await tick('2026-10-19T18:15:00+08:00');
+ assert.equal(sends.length,1);
+});
