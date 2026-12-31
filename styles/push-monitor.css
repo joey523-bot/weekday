@@ -1,0 +1,30 @@
+#pushMonitor { width:min(750px,calc(100vw - 24px)); color:var(--text); }
+#pushMonitor .lifestyle-dialog-body { background:var(--surface-strong); padding:12px clamp(12px,3vw,24px) 24px; }
+.pm-controls,.pm-filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.pm-controls { justify-content:space-between; }
+.pm-filters { margin:16px 0 8px; }
+#pushMonitor :is(.pm-controls,.pm-filters) :is(button,input) {
+  padding:9px 12px; font:inherit; font-size:14px; min-height:40px; cursor:pointer;
+  color:var(--text); border:1px solid var(--line-strong); border-radius:14px; background:var(--surface-strong);
+}
+#pushMonitor .pm-filters button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent-strong); border-color:var(--accent); }
+#pushMonitor [role=status],.pm-user small { display:block; font-size:13px; line-height:1.6; color:var(--text-muted); }
+.pm-user { margin-top:10px; border:1px solid var(--line-strong); border-radius:16px; font-size:14px; }
+.pm-user summary { cursor:pointer; padding:14px; }
+.pm-user > summary { display:grid; align-items:center; grid-template-columns:minmax(0,1.8fr) 1fr auto; gap:10px; }
+.pm-user > summary strong { color:var(--accent-strong); }
+.pm-user > summary strong::after { content:' ﹀'; }
+.pm-user[open] > summary strong::after { content:' ︿'; }
+.pm-user em { grid-column:1/-1; font-style:normal; color:var(--danger); }
+.pm-user section { border-top:1px solid var(--line); padding:0 14px 14px; }
+.pm-user h3 { font-size:14px; margin:16px 0 10px; }
+.pm-user p { line-height:1.6; margin:8px 0; }
+.pm-user article { border-radius:12px; padding:12px; background:var(--surface-muted); margin-top:8px; }
+.pm-user article span { display:block; color:var(--text-muted); margin-top:4px; }
+.pm-user section summary { padding:12px 0; color:var(--accent-strong); }
+.pm-unread { position:relative; }
+.pm-unread::after { content:""; position:absolute; top:6px; right:12%; width:9px; height:9px; border-radius:50%; background:#db3943; box-shadow:0 0 0 2px var(--surface-strong); }
+@media(max-width:520px) {
+  .pm-user > summary { grid-template-columns:1fr auto; }
+  .pm-user > summary span:first-child { grid-column:1/-1; }
+}

@@ -1,4 +1,5 @@
-import webpush from 'web-push';
+import { deliver, excluded } from './monitor.js';
+
 import { clockoutFor, clockDate, timeText } from '../../../scripts/utils/clockout.js';
 export const CLOCKOUT_SELECT = `SELECT user_id, revision, json_extract(snapshot_data,'$.preferences.clockout') AS clockout FROM account_sync`;
 // Keep existing clock-out keys. Clock-ins use a separate key in the same
@@ -44,6 +45,7 @@ export async function processClockoutAccount(record,env,now=new Date()) {
    const current = clockoutCandidate(record, now);
    if (!current || current.dueAt !== candidate.dueAt) return;
  }
+  await excluded(env,record.user_id,candidate.checkin?'checkin':'clockout',candidate.key);
  const devices=await env.DB.prepare(`SELECT * FROM salary_push_subscriptions WHERE user_id=? AND enabled=1 AND permission='granted'`).bind(record.user_id).all();
  for(const device of devices.results||[]) {
   const claim=await env.DB.prepare(`INSERT OR IGNORE INTO clockout_deliveries(user_id,installation_id,day,status,attempted_at)
@@ -55,7 +57,7 @@ export async function processClockoutAccount(record,env,now=new Date()) {
    env.DB.prepare(`SELECT * FROM salary_push_subscriptions WHERE user_id=? AND installation_id=? AND enabled=1 AND permission='granted'`).bind(record.user_id,device.installation_id).first()]);
   const next=attendanceCandidate(live,now);
   if(!subscription||!next||next.key!==candidate.key||next.dueAt!==candidate.dueAt){await env.DB.prepare(`DELETE FROM clockout_deliveries WHERE user_id=? AND installation_id=? AND day=? AND status='claimed'`).bind(record.user_id,device.installation_id,candidate.key).run();continue;}
-  let status='sent';try {await webpush.sendNotification({endpoint:subscription.endpoint,keys:{p256dh:subscription.p256dh,auth:subscription.auth}},JSON.stringify(next.checkin ? {
+  let status='sent';try {await deliver(env,subscription,candidate.checkin?'checkin':'clockout',candidate.key,{endpoint:subscription.endpoint,keys:{p256dh:subscription.p256dh,auth:subscription.auth}},JSON.stringify(next.checkin ? {
     title:'今天打卡了吗？',body:'上班了记得打个卡，休假的话也告诉我一声吧～',
     tag:'checkin-'+next.date,url:env.APP_URL||'/'
   } : {title:'可以打卡下班了',body:`今天${next.time}可以打卡下班，记得完成公司考勤。`,tag:`clockout-${candidate.key}`,url:env.APP_URL||'/'}),{TTL:300});}

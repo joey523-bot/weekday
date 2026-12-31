@@ -1,5 +1,6 @@
+import { deliver, excluded } from './monitor.js';
 import { repeatNotificationPayload } from "./push-payloads.js";
-import webpush from "web-push";
+
 import { REPEAT_ACCOUNT_SELECT, repeatPushCandidates, repeatDeliverySlotKey, sameRepeatOccurrence } from "../../../functions/_utils/repeat-push.js";
 
 export async function processRepeatAccount(record, env, now = new Date(), clock = Date.now) {
@@ -9,6 +10,7 @@ export async function processRepeatAccount(record, env, now = new Date(), clock 
   const currentTime = () => new Date(now.getTime() + Math.max(0, clock() - startedAt));
   const candidates = repeatPushCandidates(record, now);
   if (!candidates.length) return;
+  for (const candidate of candidates) await excluded(env,record.user_id,'repeat',[candidate.repeat.seriesId, repeatDeliverySlotKey(candidate)]);
   const devices = await env.DB.prepare(`SELECT * FROM salary_push_subscriptions
     WHERE user_id = ? AND enabled = 1 AND permission = 'granted'`).bind(record.user_id).all();
   for (const candidate of candidates) for (const device of devices.results || []) {
@@ -36,7 +38,7 @@ export async function processRepeatAccount(record, env, now = new Date(), clock 
       continue;
     }
     try {
-      await webpush.sendNotification({ endpoint: currentDevice.endpoint,
+      await deliver(env,currentDevice,'repeat',[candidate.repeat.seriesId, repeatDeliverySlotKey(candidate)],{ endpoint: currentDevice.endpoint,
         keys: { p256dh: currentDevice.p256dh, auth: currentDevice.auth } }, JSON.stringify(repeatNotificationPayload(live, env)), { TTL: deliveryTTL(live, sendTime) });
       await setStatus(env, key, "sent");
     } catch (error) {

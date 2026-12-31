@@ -199,3 +199,10 @@ git push origin main
 直接在最新的 `main` 开发。开始前先检查工作区和并行变更，运行 `git fetch origin main`，仅在可以快进时运行 `git merge --ff-only origin/main`。核对 Pages、通知 Worker 各自的生产提交，确认都在开发基线上。若有分叉或生产领先，先保留双方改动并合并测试。
 
 提交候选后，在仓库根目录使用 Node 24 运行 `node tools/check-main-release.mjs`（通过 `WEEKDAY_PLAYWRIGHT_PATH` 和 `WEEKDAY_BROWSER_EXECUTABLE` 指定浏览器路径，设置 `WEEKDAY_WEBKIT=1` 切换 WebKit）。该命令检查分支、工作区、远端提交是否已包含，运行全量 Node 测试及收入、打卡和更新回归，再检查一次远端。检查失败或测试期间远端变化时，先合并再重测。经授权使用 `git push origin main:main`，禁止强推。Pages 从主分支发布，核验生产提交与主分支一致，并在同一账号界面检查实时收入和请假。仅在通知代码有变化且已授权时另行部署 Worker，记录生产对应的源码提交和回滚点。发布不得用未合入主分支的本地包替代同步。
+
+## 推送监控（本地候选 20261231.monitor.1）
+
+- 管理员在「我的 → 推送监控」查看设备回执。复用现有的服务端管理员校验（RECOVERY_ADMIN_USER_ID 和 RECOVERY_KEY），未配置则拒绝访问。浏览器仅在收到 push 事件后回传随机凭据及设备接收时间，失败后在后续推送、回到应用或联网时补报。服务受理、系统横幅与用户阅读是不同事件。
+- 用户按北京时间当日首次实收的不同消息计数，展开看各设备。旧客户端或缺回执保留未确认，失效订阅单列。设备状态按最近已知记录展示，逐条保留当时快照。监控表不存通知标题、正文或订阅密钥。仅展示最近 30 个自然日，每小时清理，保留窗口前最后一份状态作基线。
+- 本地检查可运行 `node --test tests/push-monitor.test.mjs` 和 `node tests/push-monitor-browser.mjs`，后者沿用上述浏览器环境变量。通过后仍需真机验收设备权限、后台接收、离线补报、跨日与跨端已读。
+- 获得单项发布及生产迁移授权后，先验证 D1 绑定并执行 cloudflare/migrations/0013-push-monitor.sql，再通过 GitHub main 发布 Pages，最后单独发布同一版本的 Worker。旧客户端不补算历史。回退时先恢复上一 Worker，再通过兼容的 main 修复回退页面，保留新增表和现有账号数据。

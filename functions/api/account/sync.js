@@ -1,3 +1,4 @@
+import { optional, observeRules } from '../../_utils/push-monitor.js';
 import { initializeNotificationPreferences, preserveNotificationPreferences } from "../../_utils/notification-sync.js";
 import { validateRepeatSnapshot } from "../../_utils/repeat-sync.js";
 import { preserveMissingOccurrences } from "../../_utils/occurrence-sync.js";
@@ -14,7 +15,9 @@ export async function onRequestGet(context) {
     await initializeNotificationPreferences(context.env.DB, result.session.user_id);
     const record = await context.env.DB.prepare("SELECT snapshot_data, revision, updated_at FROM account_sync WHERE user_id = ?").bind(result.session.user_id).first();
     if (!record) return json({ ok: true, revision: 0, snapshot: null, updatedAt: "" });
-    return json({ ok: true, revision: Number(record.revision), snapshot: parseSnapshot(record.snapshot_data), updatedAt: record.updated_at });
+    const snapshot = parseSnapshot(record.snapshot_data);
+    await optional(() => observeRules(context.env.DB,result.session.user_id,snapshot));
+    return json({ ok: true, revision: Number(record.revision), snapshot, updatedAt: record.updated_at });
   } catch (error) {
     return badRequest("账号同步服务暂时不可用，请稍后重试", 503);
   }
@@ -78,6 +81,7 @@ export async function onRequestPut(context) {
       const latest = await context.env.DB.prepare("SELECT snapshot_data, revision, updated_at FROM account_sync WHERE user_id = ?").bind(result.session.user_id).first();
       return json({ ok: false, conflict: true, revision: Number(latest.revision), snapshot: parseSnapshot(latest.snapshot_data), updatedAt: latest.updated_at }, { status: 409 });
     }
+    await optional(() => observeRules(context.env.DB,result.session.user_id,snapshot));
     return json({ ok: true, revision: revision + 1, updatedAt: now });
   } catch (error) {
     return badRequest("账号同步服务暂时不可用，请稍后重试", 503);
