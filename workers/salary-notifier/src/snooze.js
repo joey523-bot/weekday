@@ -1,9 +1,11 @@
-import webpush from "web-push";
+import { deliver, excluded } from './monitor.js';
+
 import { snoozeOccurrence } from "../../../scripts/utils/snooze.js";
 
 export async function processSnoozeEntry(rule, env, now = new Date()) {
   const occurrence = snoozeOccurrence(rule, now);
   if (!occurrence) return;
+  await excluded(env,rule.user_id,'snooze',[rule.token,occurrence]);
   const devices = await env.DB.prepare(`SELECT * FROM salary_push_subscriptions
     WHERE user_id = ? AND enabled = 1 AND permission = 'granted'`).bind(rule.user_id).all();
   for (const device of devices.results || []) {
@@ -31,7 +33,7 @@ export async function processSnoozeEntry(rule, env, now = new Date()) {
     `).bind(rule.user_id, rule.reminder_id, rule.token, now.toISOString(), device.installation_id).first();
     if (!live) continue;
     try {
-      await webpush.sendNotification({endpoint:live.endpoint, keys:{p256dh:live.p256dh, auth:live.auth}}, JSON.stringify({
+      await deliver(env,live,'snooze',[rule.token,occurrence],{endpoint:live.endpoint, keys:{p256dh:live.p256dh, auth:live.auth}}, JSON.stringify({
         title: live.title, body: '这件事还未完成，点开查看或稍后提醒。',
         tag: `snooze-${rule.reminder_id}-${rule.token}-${occurrence}`,
         reminderId: rule.reminder_id,

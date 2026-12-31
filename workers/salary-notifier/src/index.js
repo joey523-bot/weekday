@@ -1,3 +1,5 @@
+import { deliver, skipDevice } from './monitor.js';
+import { optional, purge } from '../../../functions/_utils/push-monitor.js';
 import { accountNotificationPreferences } from "../../../functions/_utils/notification-sync.js";
 import { dailyNotificationPayload } from "./push-payloads.js";
 import { diagnosticPush } from "./diagnostic.js";
@@ -20,7 +22,7 @@ function readFiveMinuteReminders(env) {
     `
       SELECT
         installation_id,
-        user_id,
+        user_id, enabled, permission,
         endpoint,
         p256dh,
         auth,
@@ -30,7 +32,7 @@ function readFiveMinuteReminders(env) {
         timezone,
         last_sent_key
       FROM salary_push_subscriptions
-      WHERE enabled = 1
+      WHERE enabled = 1 OR user_id != ''
     `
     ).all(),
     env.DB.prepare(
@@ -44,6 +46,7 @@ function readFiveMinuteReminders(env) {
           rules.lead_days,
           rules.reminder_hour,
           rules.last_sent_key,
+          subscriptions.enabled, subscriptions.permission,
           subscriptions.endpoint,
           subscriptions.p256dh,
           subscriptions.auth,
@@ -52,12 +55,12 @@ function readFiveMinuteReminders(env) {
         FROM reminder_push_rules rules
         INNER JOIN salary_push_subscriptions subscriptions
           ON subscriptions.installation_id = rules.installation_id
-        WHERE rules.enabled = 1 AND subscriptions.enabled = 1
+        WHERE rules.enabled = 1
           AND (subscriptions.user_id = '' OR EXISTS (
             SELECT 1 FROM account_sync a, json_each(a.snapshot_data, '$.reminders') r
             WHERE a.user_id = subscriptions.user_id AND json_extract(r.value, '$.id') = rules.reminder_id
               AND COALESCE(json_extract(r.value, '$.completed'), 0) = 0
-              AND json_extract(r.value, '$.repeat') IS NULL))
+              AND COALESCE(json_extract(r.value, '$.notificationEnabled'),1)=1 AND json_extract(r.value, '$.repeat') IS NULL))
       `
     ).all(),
     env.DB.prepare(`
@@ -66,7 +69,7 @@ function readFiveMinuteReminders(env) {
       FROM salary_daily_push_rules rules
       INNER JOIN salary_push_subscriptions subscriptions
         ON subscriptions.installation_id = rules.installation_id
-      WHERE subscriptions.enabled = 1
+      WHERE subscriptions.enabled = 1 OR subscriptions.user_id != ''
     `).all(),
     env.DB.prepare(`SELECT * FROM reminder_snoozes WHERE active=1 AND next_at<=?
       AND (mode='once' OR until_at>?)`).bind(new Date().toISOString(), new Date().toISOString()).all(),
@@ -78,6 +81,8 @@ function readFiveMinuteReminders(env) {
 export default {
   fetch: diagnosticPush,
   async scheduled(controller, env, ctx) {
+    if (new Date(controller.scheduledTime || Date.now()).getUTCMinutes() === 0)
+      ctx.waitUntil(optional(() => purge(env.DB)));
     // Route by the planned tick even when Cloudflare starts the invocation late.
     const fullTick = !Number.isFinite(controller.scheduledTime) ||
       new Date(controller.scheduledTime).getUTCMinutes() % 5 === 0;
@@ -111,7 +116,7 @@ export default {
 export async function processDailyCountdownEntry(entry, env, now = new Date()) {
   const shared = await accountNotificationPreferences(env.DB, entry.user_id);
   if (shared) entry = { ...entry, daily_enabled: shared.dailyCountdownEnabled ? 1 : 0 };
-  if (Number(entry.daily_enabled) !== 1 || Number(entry.enabled) !== 1) return;
+  if (Number(entry.daily_enabled) !== 1) return;
   const local = getLocalParts(now, FIXED_TIMEZONE);
   // Cron runs every five minutes; allow retries during the 10:00 hour only.
   if (local.hour !== 10) return;
@@ -126,6 +131,8 @@ export async function processDailyCountdownEntry(entry, env, now = new Date()) {
   }
   const cycleKey = toCycleKey(local);
   if (entry.daily_last_sent_key === cycleKey) return;
+  if (entry.enabled === 0 || entry.permission === 'denied')
+    return skipDevice(env,entry,'salary_daily',cycleKey,entry.permission === 'denied' ? '系统权限已关' : '订阅不可用');
   const stamp = now.toISOString();
   // Atomically reserve this device/day before calling the push provider. Concurrent cron runs
   // cannot both send; re-check the live switches to handle stale scheduler snapshots.
@@ -142,7 +149,7 @@ export async function processDailyCountdownEntry(entry, env, now = new Date()) {
   const days = daysBetween(local, target);
   const payload = JSON.stringify(dailyNotificationPayload(days, target, cycleKey, env));
   try {
-    await webpush.sendNotification({
+    await deliver(env,entry,'salary_daily',cycleKey,{
       endpoint: entry.endpoint, keys: { p256dh: entry.p256dh, auth: entry.auth }
     }, payload);
   } catch (error) {
@@ -198,6 +205,8 @@ export async function processSalaryEntry(entry, env, now = new Date()) {
     return;
   }
 
+  if (entry.enabled === 0 || entry.permission === 'denied')
+    return skipDevice(env,entry,'salary',cycleKey,entry.permission === 'denied' ? '系统权限已关' : '订阅不可用');
   const reminder = buildReminderCopy(daysUntil, targetSalary);
   const payload = JSON.stringify({
     title: reminder.title,
@@ -207,7 +216,7 @@ export async function processSalaryEntry(entry, env, now = new Date()) {
   });
 
   try {
-    await webpush.sendNotification(
+    await deliver(env,entry,'salary',cycleKey,
       {
         endpoint: entry.endpoint,
         keys: {
@@ -263,7 +272,7 @@ export async function processReminderEntry(entry, env) {
   if (entry.user_id) {
     const current = await env.DB.prepare(`SELECT 1 AS found FROM account_sync a, json_each(a.snapshot_data, '$.reminders') r
       WHERE a.user_id = ? AND json_extract(r.value, '$.id') = ?
-        AND COALESCE(json_extract(r.value, '$.completed'), 0) = 0 AND json_extract(r.value, '$.repeat') IS NULL`)
+        AND COALESCE(json_extract(r.value, '$.completed'), 0) = 0 AND COALESCE(json_extract(r.value, '$.notificationEnabled'),1)=1 AND json_extract(r.value, '$.repeat') IS NULL`)
       .bind(entry.user_id, entry.reminder_id).first();
     if (!current) return;
   }
@@ -283,6 +292,8 @@ export async function processReminderEntry(entry, env) {
     return;
   }
 
+  if (entry.enabled === 0 || entry.permission === 'denied')
+    return skipDevice(env,entry,'reminder',cycleKey,entry.permission === 'denied' ? '系统权限已关' : '订阅不可用');
   const payload = JSON.stringify({
     title: entry.title,
     body: buildCustomReminderBody(entry, Number(entry.lead_days || 0)),
@@ -292,7 +303,7 @@ export async function processReminderEntry(entry, env) {
   });
 
   try {
-    await webpush.sendNotification(
+    await deliver(env,entry,'reminder',cycleKey,
       {
         endpoint: entry.endpoint,
         keys: {

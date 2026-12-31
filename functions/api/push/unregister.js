@@ -1,3 +1,4 @@
+import { optional, observe } from '../../_utils/push-monitor.js';
 import { badRequest, json } from "../../_utils/http.js";
 import { requireSession } from "../../_utils/auth.js";
 
@@ -43,6 +44,13 @@ export async function onRequestPost(context) {
       .run();
   }
 
+  await optional(async () => {
+    const owner = session.session.user_id;
+    const row = await context.env.DB.prepare(`SELECT installation_id,permission FROM salary_push_subscriptions
+      WHERE user_id=? AND ${installationId ? 'installation_id' : 'endpoint'}=? AND enabled=0`)
+      .bind(owner,installationId || endpoint).first();
+    if (row) await observe(context.env.DB,owner,row.installation_id,{app:'off',permission:['denied','default','granted'].includes(row.permission) ? row.permission : 'unknown',subscription:'none'});
+  });
   return json({
     ok: true,
     disabledAt: now

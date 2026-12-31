@@ -188,3 +188,23 @@ CREATE TABLE IF NOT EXISTS recovery_limits (
 CREATE TABLE IF NOT EXISTS admin_passkeys(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,public_key TEXT NOT NULL,counter INTEGER NOT NULL,transports TEXT NOT NULL,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_challenges(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,challenge TEXT NOT NULL,kind TEXT NOT NULL,expires_at INTEGER NOT NULL,session_id TEXT);
 CREATE TABLE IF NOT EXISTS admin_emergency(user_id TEXT PRIMARY KEY,code_hash TEXT NOT NULL,created_at INTEGER NOT NULL,consumed_at INTEGER,redemption TEXT);
+
+-- No subscription keys, message text, phone numbers or raw receipt tokens.
+CREATE TABLE IF NOT EXISTS push_observations (
+ id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ device TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS push_state_time ON push_observations(user_id,device,at DESC,id DESC);
+CREATE TABLE IF NOT EXISTS push_events (
+ id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ device TEXT NOT NULL, message TEXT NOT NULL, kind TEXT NOT NULL,
+ attempted INTEGER NOT NULL, snapshot TEXT NOT NULL, result TEXT NOT NULL,
+ reason TEXT NOT NULL DEFAULT '', receipt_hash TEXT UNIQUE,
+ accepted INTEGER, received INTEGER, reported INTEGER
+);
+CREATE INDEX IF NOT EXISTS push_events_time ON push_events(attempted);
+CREATE INDEX IF NOT EXISTS push_events_device ON push_events(user_id,device,message);
+CREATE UNIQUE INDEX IF NOT EXISTS push_skip_once ON push_events(user_id,device,message) WHERE result='skipped';
+CREATE TABLE IF NOT EXISTS push_monitor_reads (
+ admin TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, seen INTEGER NOT NULL
+);

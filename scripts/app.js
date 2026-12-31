@@ -1,3 +1,4 @@
+import { setupPushMonitor, reportDevice } from './views/push-monitor.js';
 import { chooseLogout, retainedAccountMatches } from "./views/logout.js";
 import { setupRecovery } from "./views/recovery.js";
 import { setupClockout } from "./views/clockout.js";
@@ -142,6 +143,7 @@ async function startApplication(root) {
   root.innerHTML = createShell();
   setupRecovery(root);
   setupLifestyle(root);
+  setupPushMonitor(root);
   clockoutUI=setupClockout(root,{getState,save:updateClockout,sync:flushAccountSync});
   setupImageStudio(root);
 
@@ -189,6 +191,14 @@ async function startApplication(root) {
   await openNotificationReminder(refs);
   registerServiceWorker();
   hydratePushSubscription(refs);
+  const checkDevice = () => {
+    if (!activeAccount || document.visibilityState !== 'visible') return;
+    reportDevice().catch(() => {});
+    navigator.serviceWorker?.controller?.postMessage({type:'flush-push-receipts'});
+  };
+  checkDevice();
+  window.addEventListener('online',checkDevice);
+  document.addEventListener('visibilitychange',checkDevice);
   hydrateDefaultWeather(refs, getState());
   const sharedFingerprint = () => {
     const { updatedAt, ...snapshot } = getSyncSnapshot();
@@ -562,6 +572,7 @@ function bindEvents(refs) {
 
   refs.pushEnableButton.addEventListener("click", async () => {
     await enablePushAndSync(refs);
+    reportDevice().catch(() => {});
   });
 
   refs.pushDisableButton.addEventListener("click", async () => {

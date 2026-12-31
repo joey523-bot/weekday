@@ -1,3 +1,4 @@
+import { optional, observe } from '../../_utils/push-monitor.js';
 import { accountNotificationPreferences } from "../../_utils/notification-sync.js";
 import { badRequest, json } from "../../_utils/http.js";
 import { normalizePushPayload } from "../../_utils/push.js";
@@ -94,6 +95,8 @@ export async function onRequestPost(context) {
     `).bind(payload.installationId, payload.dailyCountdownEnabled ? 1 : 0, now));
   }
   await context.env.DB.batch(statements);
+  await optional(() => observe(context.env.DB,session.session.user_id,payload.installationId,
+    {app:'on',permission:['granted','denied','default'].includes(payload.permission) ? payload.permission : 'unknown',subscription:'active'}));
 
   return json({
     ok: true,

@@ -1,4 +1,4 @@
-const APP_VERSION = "20261231.studio.4";
+const APP_VERSION = "20261231.monitor.1";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
@@ -28,6 +28,8 @@ const STATIC_ASSETS = [
   "./styles/xiaoman.css",
   "./styles/themes.css",
   "./scripts/app.js",
+  "./scripts/views/push-monitor.js",
+  "./styles/push-monitor.css",
   "./scripts/config.js",
   "./scripts/state.js",
   "./scripts/utils/clockout.js",
@@ -101,8 +103,8 @@ self.addEventListener("push", (event) => {
   const title = payload.title || "星期";
   const body = payload.body || "一条新的提醒已经到达。";
 
-  event.waitUntil(
-    self.registration.showNotification(title, {
+  const received = Date.now();
+  const visible = Promise.resolve().then(() => self.registration.showNotification(title, {
       body,
       icon: "./assets/icons/app-icon-star-192.png",
       badge: "./assets/icons/app-icon-star-192.png",
@@ -111,8 +113,15 @@ self.addEventListener("push", (event) => {
         url: payload.url || "/",
         reminderId: payload.reminderId || ""
       }
-    })
-  );
+    }));
+  // The push event confirms device delivery independently of OS display and click.
+  event.waitUntil(Promise.allSettled([visible, sendReceipts(payload.receipt, received)]).then(([display]) => {
+    if (display.status === 'rejected') throw display.reason;
+  }));
+});
+
+self.addEventListener("message", event => {
+  if (event.data?.type === 'flush-push-receipts') event.waitUntil(sendReceipts().catch(() => {}));
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -181,4 +190,43 @@ async function networkFirst(request) {
 
     throw error;
   }
+}
+
+// Store only random one-use capabilities and the original device time. Retry on
+// the next push or foreground/online event, including after a worker restart.
+function receiptStore() {
+  return new Promise((resolve,reject) => {
+    const open = indexedDB.open('weekday-receipts',1);
+    open.onupgradeneeded = () => open.result.createObjectStore('pending',{keyPath:'token'});
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+}
+function transact(db,action) {
+  return new Promise((resolve,reject) => {
+    const tx = db.transaction('pending','readwrite');
+    const req = action(tx.objectStore('pending'));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+async function sendReceipts(token,received) {
+  const current = /^[a-f0-9-]{36}$/.test(token || '') ? [{token,received}] : [];
+  let db, rows = current;
+  try {
+    db = await receiptStore();
+    if (current.length) await transact(db,s => s.put(current[0]));
+    rows = await transact(db,s => s.getAll());
+  } catch { /* Direct reporting also works with local storage restricted. */ }
+  try {
+    await Promise.all(rows.map(async row => {
+      const stale = Date.now()-row.received >= 30*86400000;
+      if (!stale) {
+        const response = await fetch('/api/push/receipt',{method:'POST',credentials:'omit',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify(row)});
+        if (!response.ok && response.status !== 400) return;
+      }
+      if (db) await transact(db,s => s.delete(row.token));
+    }));
+  } finally { db?.close(); }
 }

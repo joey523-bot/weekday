@@ -1,3 +1,4 @@
+import { optional, observeRules } from '../../_utils/push-monitor.js';
 import { badRequest, json } from "../../_utils/http.js";
 import { createSession, hashPassword, isValidPassword, isValidPhone, normalizePhone } from "../../_utils/auth.js";
 
@@ -20,6 +21,7 @@ export async function onRequestPost(context) {
       context.env.DB.prepare("INSERT INTO account_sync (user_id, snapshot_data, revision, created_at, updated_at) VALUES (?, ?, 1, ?, ?)")
         .bind(userId, JSON.stringify(body.snapshot), now, now)
     ]);
+    await optional(() => observeRules(context.env.DB,userId,body.snapshot));
     const cookie = await createSession(context, userId);
     return json({ ok: true, user: { phone } }, { status: 201, headers: { "Set-Cookie": cookie } });
   } catch (error) {

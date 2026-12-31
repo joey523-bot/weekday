@@ -1,9 +1,11 @@
-import webpush from "web-push";
+import { deliver, excluded } from './monitor.js';
+
 import { cyclePushSuggestions, CYCLE_ACCOUNT_SELECT, matchingCycle } from "../../../functions/_utils/cycle-push.js";
 
 export async function processCycleAccount(record, env, now = new Date()) {
   const suggestions = cyclePushSuggestions(record, now);
   if (!suggestions.length) return;
+  for (const candidate of suggestions) await excluded(env,record.user_id,'cycle',candidate.anchorTokens);
   const devices = await env.DB.prepare(`SELECT * FROM salary_push_subscriptions
     WHERE user_id=? AND enabled=1 AND permission='granted'`).bind(record.user_id).all();
   for (const candidate of suggestions) for (const device of devices.results || []) {
@@ -35,7 +37,7 @@ export async function processCycleAccount(record, env, now = new Date()) {
       await env.DB.prepare(`UPDATE cycle_suggestion_deliveries SET status='cancelled' WHERE id=?`).bind(id).run(); continue;
     }
     try {
-      await webpush.sendNotification({ endpoint:liveDevice.endpoint,keys:{p256dh:liveDevice.p256dh,auth:liveDevice.auth} },JSON.stringify({
+      await deliver(env,liveDevice,'cycle',candidate.anchorTokens,{ endpoint:liveDevice.endpoint,keys:{p256dh:liveDevice.p256dh,auth:liveDevice.auth} },JSON.stringify({
         title: `要安排“${live.title}”吗？`,
         body: `最近${live.dates.length}次间隔约${live.median}天，预计${live.expected}。点开确认日期和时间后创建。`,
         tag: `cycle-${id}`, url: `${(env.APP_URL || '/').split('#')[0]}#cycle=${encodeURIComponent(id)}`

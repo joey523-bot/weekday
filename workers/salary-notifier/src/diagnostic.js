@@ -1,3 +1,4 @@
+import { deliver } from './monitor.js';
 import webpush from 'web-push';
 import { repeatNotificationPayload, dailyNotificationPayload } from './push-payloads.js';
 
@@ -45,7 +46,7 @@ export async function diagnosticPush(request, env) {
   const results = await Promise.all([{ kind: 'repeat', payload: repeat, options: { TTL: 300, timeout: 15000 } },
     { kind: 'salary_daily', payload: daily, options: { timeout: 15000 } }].map(async message => {
     try {
-      const response = await webpush.sendNotification({ endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
+      const response = await deliver(env,job,'diagnostic',[hash,message.kind],{ endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
         JSON.stringify(message.payload), message.options);
       return { kind: message.kind, status: 'accepted', provider_status: response?.statusCode ?? null,
         provider_ttl: response?.headers?.ttl ?? null, at: new Date().toISOString() };
