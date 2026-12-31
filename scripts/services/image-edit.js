@@ -43,7 +43,10 @@ async function request(fields, signal, status) {
       resp = await fetch(ENDPOINT, {
         method: "POST",
         body,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(body.has("task") || fields.tool === "detect" ? 45000 : 120000),
+        ]),
         cache: "no-store",
       });
     } catch (e) {
@@ -94,7 +97,7 @@ async function generate(tool, canvas, instruction, signal, status, mask) {
   const fields = { tool, provider: "dashscope", size, instruction, image: await blobOf(canvas) };
   if (mask) fields.mask = await blobOf(mask);
   else fields.scope = "all";
-  status("正在提交照片");
+  status("AI 正在修图…");
   const bitmap = await request(fields, signal, status);
   try {
     signal.throwIfAborted();

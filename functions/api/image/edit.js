@@ -56,7 +56,8 @@ async function api(p, path, signal, payload, asyncTask = false) {
   const data = await response.json().catch(() => null);
   if (!response.ok || !data || data.code || data.output?.task_status === "FAILED") {
     const code = String(data?.output?.code || data?.code || "");
-    throw Object.assign(Error(), { status: response.status, code });
+    const reason = String(data?.output?.message || data?.message || "");
+    throw Object.assign(Error(), { status: response.status, code, reason });
   }
   return data;
 }
@@ -84,7 +85,11 @@ async function poll(p, user, token, signal) {
   if (["PENDING", "RUNNING"].includes(output?.task_status))
     return reply({ task: token, state: output.task_status }, 202);
   if (output?.task_status !== "SUCCEEDED") return error("任务已取消或过期，原图已保留。", 410);
-  const url = output.choices?.[0]?.message?.content?.find((v) => v.image)?.image || output.results?.[0]?.url;
+  return resultImage(output, signal);
+}
+
+async function resultImage(output, signal) {
+  const url = output?.choices?.[0]?.message?.content?.find((v) => v.image)?.image || output?.results?.[0]?.url;
   if (!url || new URL(url).protocol !== "https:") return error("百炼没有返回有效图片。", 502);
   // Never forward the API key to the object store.
   const out = await fetch(url, { signal, redirect: "manual" });
@@ -159,21 +164,24 @@ function prompt(tool, instruction, local) {
   return area + "保持原图画幅、位置与比例，除明确要求外保留光线、色彩、人物五官和原有文字。" + task;
 }
 
-async function submit(p, user, file, mask, tool, instruction, size, signal) {
+async function submit(p, user, file, mask, tool, instruction, size, signal, useAsync) {
   const content = [{ image: await dataUrl(file) }];
   if (mask) content.push({ image: await dataUrl(mask) });
   content.push({ text: prompt(tool, instruction, !!mask) });
   const { output } = await api(
     p,
-    "/api/v1/services/aigc/image-generation/generation",
+    useAsync
+      ? "/api/v1/services/aigc/image-generation/generation"
+      : "/api/v1/services/aigc/multimodal-generation/generation",
     signal,
     {
       model: "qwen-image-2.1-pro",
       input: { messages: [{ role: "user", content }] },
       parameters: { n: 1, prompt_extend: tool === "idphoto", watermark: false, size },
     },
-    true,
+    useAsync,
   );
+  if (!useAsync) return resultImage(output, signal);
   if (!output?.task_id) return error("百炼没有返回任务编号，请检查模型权限。", 502);
   const token = await ticket(p, user, output.task_id, String(Date.now() + 15 * 60000));
   return reply({ task: token, state: "PENDING" }, 202);
@@ -187,10 +195,15 @@ function diagnostic(e) {
 
 function failure(e) {
   if (e.name === "TimeoutError" || e.name === "AbortError") return error("百炼请求超时，原图已保留。", 504);
-  if (e.status === 429 || e.status === 402 || /quota|arrear|balance/i.test(e.code))
-    return error("百炼限流或额度不足，请检查用量。", 429);
+  const cause = [e.code, e.reason].join(" ");
+  if (/free.?tier|free.?quota/i.test(cause))
+    return error("百炼免费额度已用尽或受限，请检查计费设置。" + diagnostic(e), 429);
+  if (/arrear|insufficient.balance|overdue/i.test(cause) || e.status === 402)
+    return error("百炼账户余额不足或欠费。" + diagnostic(e), 429);
+  if (/quota|allocat|budget/i.test(cause)) return error("百炼模型配额不足，请检查用量限制。" + diagnostic(e), 429);
+  if (e.status === 429) return error("百炼暂时限制了请求，请稍后再试。" + diagnostic(e), 429);
   if ([401, 403].includes(e.status) || /accessdenied|invalidapikey/i.test(e.code))
-    return error("百炼密钥、地域或模型权限不可用。", 403);
+    return error("百炼密钥、地域或模型权限不可用。" + diagnostic(e), 403);
   if (/inappropriate|inspection|sensitive/i.test(e.code)) return error("图片或描述未通过内容审核。", 422);
   if (e.status === 400 || /invalidparameter|modelnotfound/i.test(e.code))
     return error("百炼未接受图片或请求参数，请检查尺寸及模型配置。" + diagnostic(e), 422);
@@ -207,7 +220,7 @@ export async function onRequestPost(context) {
   if (Number(request.headers.get("content-length")) > 13 * MB) return error("图片过大。", 413);
   const form = await request.formData().catch(() => null);
   const user = auth.session.user_id;
-  const signal = AbortSignal.timeout(35000);
+  const signal = AbortSignal.timeout(form?.has("task") || form?.get("tool") === "detect" ? 35000 : 105000);
   if (form?.has("task")) {
     try {
       return await poll(p, user, String(form.get("task")), signal);
@@ -239,7 +252,17 @@ export async function onRequestPost(context) {
   if (!["watermark", "erase"].includes(target)) return error("不支持的定位目标。");
   try {
     if (tool === "detect") return await detect(p, file, signal, target, instruction);
-    return await submit(p, user, file, mask, tool, instruction, size, signal);
+    return await submit(
+      p,
+      user,
+      file,
+      mask,
+      tool,
+      instruction,
+      size,
+      signal,
+      env.DASHSCOPE_IMAGE_ASYNC === "true",
+    );
   } catch (e) {
     return failure(e);
   }

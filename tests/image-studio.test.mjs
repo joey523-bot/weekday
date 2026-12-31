@@ -169,7 +169,7 @@ test("async task isolated by user, no credentials forwarded to storage", async (
     { tool: "custom", scope: "all", mask: null, instruction: "换蓝衣" },
     { tool: "idphoto", mask: null },
   ]) {
-    const r = await edit({ ...params, size: "1024*1024" });
+    const r = await edit({ ...params, size: "1024*1024" }, { ...credentials, DASHSCOPE_IMAGE_ASYNC: "true" });
     assert.equal(r.status, 202);
     const { task } = await r.json();
     const other = makeFakeSessionDB();
@@ -218,4 +218,24 @@ test("matte uses original interior and rejects flat opaque output", () => {
   assert.deepEqual([...input.slice(60, 64)], [0, 0, 0, 255]);
   assert.equal(input[3], 0);
   assert.equal(input[42], 0);
+});
+
+test("synchronous Qwen returns the downloaded result once and reports quota details safely", async (t) => {
+  const spy = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "https://results.test/a") return new Response("png", { headers: { "Content-Type": "image/png" } });
+    assert.ok(url.endsWith("/multimodal-generation/generation"));
+    assert.equal(init.headers["X-DashScope-Async"], undefined);
+    return Response.json({
+      output: { choices: [{ message: { content: [{ image: "https://results.test/a" }] } }] },
+    });
+  });
+  assert.equal(await (await edit()).text(), "png");
+  assert.equal(spy.mock.callCount(), 2);
+  spy.mock.mockImplementation(async () =>
+    Response.json({ code: "Throttling.AllocationQuota", message: "confidential" }, { status: 429 }),
+  );
+  const err = await edit();
+  const msg = await err.text();
+  assert.match(msg, /AllocationQuota/);
+  assert.doesNotMatch(msg, /confidential/);
 });

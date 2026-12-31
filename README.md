@@ -204,7 +204,7 @@ git push origin main
 
 在 Cloudflare Pages 服务端 Secret 设置 DASHSCOPE_API_KEY，使用同地域的 DASHSCOPE_BASE_URL（默认北京）。编辑模型 qwen-image-2.1-pro，定位模型 DASHSCOPE_VL_MODEL 默认 qwen3-vl-plus。旧 IMAGE_EDIT_PROVIDER 或 WATERMARK_PROVIDER 如果存在应为 dashscope。IMAGE_EDIT_ALLOWED_PHONES（兼容 WATERMARK_ALLOWED_PHONES）以逗号分隔，未设置时所有登录用户可调用。
 
-POST /api/image/edit 提交任务，202 返回绑定账号的短期任务票据。客户端只重试查询。停止等待不会撤回服务商已接受的任务。前后端同步发布后刷新旧页面。
+POST /api/image/edit 默认同步提交，若业务空间支持异步可设置 DASHSCOPE_IMAGE_ASYNC=true，202 返回绑定账号的短期任务票据。客户端只重试查询。停止等待不会撤回服务商已接受的任务。前后端同步发布后刷新旧页面。
 
 Node 24 运行 node --test tests/*.test.mjs 和 node tests/image-studio-browser.mjs。后者模拟账号和云端，验证实际浏览器交互与合成。通过 WEEKDAY_PLAYWRIGHT_PATH 和 WEEKDAY_BROWSER_EXECUTABLE 指定路径，设置 WEEKDAY_WEBKIT=1 切换 WebKit。
 
