@@ -127,7 +127,7 @@ export function matchRepairLight(before, after, mask) {
   const delta = diffs[diffs.length >> 1];
   const changed = diffs.filter((d) => Math.abs(d - delta) > 38).length / diffs.length;
   if (Math.abs(delta) > 50 || changed > 0.24)
-    throw Error("云端结果的光线或构图变化过大，已保留原图。请缩小选区重试。");
+    throw Error("云端结果的光线或构图变化过大，已保留原图，请尝试更具体的描述。");
   if (Math.abs(delta) < 2) return;
   for (let i = 0; i < after.length; i += 4)
     if (mask[i + 3]) {

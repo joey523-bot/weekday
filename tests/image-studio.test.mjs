@@ -142,6 +142,7 @@ test("local AI repair compensates uniform light shifts and rejects large drift",
 test("async task isolated by user, no credentials forwarded to storage", async (t) => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.redirect, "manual", "workerd supports manual and follow only");
     if (url === "https://results.test/image.png") {
       assert.equal(init.headers, undefined);
       return new Response("image", { headers: { "Content-Type": "image/png" } });

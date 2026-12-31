@@ -50,7 +50,7 @@ async function api(p, path, signal, payload, asyncTask = false) {
     method: payload ? "POST" : "GET",
     headers,
     signal,
-    redirect: "error",
+    redirect: "manual",
     body: payload && JSON.stringify(payload),
   });
   const data = await response.json().catch(() => null);
@@ -87,7 +87,7 @@ async function poll(p, user, token, signal) {
   const url = output.choices?.[0]?.message?.content?.find((v) => v.image)?.image || output.results?.[0]?.url;
   if (!url || new URL(url).protocol !== "https:") return error("百炼没有返回有效图片。", 502);
   // Never forward the API key to the object store.
-  const out = await fetch(url, { signal, redirect: "error" });
+  const out = await fetch(url, { signal, redirect: "manual" });
   const mime = out.headers.get("content-type")?.split(";")[0];
   if (
     !out.ok ||
