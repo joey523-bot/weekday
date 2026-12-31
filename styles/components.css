@@ -26,17 +26,6 @@
   max-width: 31rem;
 }
 
-.auth-screen__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.auth-screen__top .button {
-  min-height: 44px;
-}
-
 .auth-brand {
   display: inline-flex;
   align-items: center;

@@ -379,12 +379,9 @@ export function createAuthShell() {
     <div class="page-noise"></div>
     <main class="auth-screen" aria-labelledby="authTitle">
       <section class="auth-screen__intro">
-        <div class="auth-screen__top">
-          <div class="auth-brand"><span class="auth-brand__mark"><img src="./assets/icons/app-icon-star-192.png?v=20260928.2" alt="" width="42" height="42" /></span><span>星期</span></div>
-          <button class="button button--secondary button--compact" type="button" data-open-dialog="imageStudioDialog" aria-haspopup="dialog">图片处理</button>
-        </div>
-        <p class="auth-screen__eyebrow">账号与同步</p>
-        <h1 id="authTitle">登录星期，<br /><em>开启同步。</em></h1>
+        <div class="auth-brand"><span class="auth-brand__mark"><img src="./assets/icons/app-icon-star-192.png?v=20260928.2" alt="" width="42" height="42" /></span><span>星期</span></div>
+        <p class="auth-screen__eyebrow">使用前请先登录</p>
+        <h1 id="authTitle">先登录，<br /><em>再开启星期。</em></h1>
         <p class="auth-screen__lead">记录发薪日、重要事项和提醒；登录后自动同步到你的其他设备。</p>
         <ol class="auth-route" aria-label="账号同步流程">
           <li><span>01</span><div><strong>输入手机号</strong><small>系统自动判断你的账号状态</small></div></li>

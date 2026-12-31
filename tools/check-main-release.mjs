@@ -20,6 +20,6 @@ function checkMain(){
 }
 checkMain();
 node('--test',...readdirSync('tests').filter(name=>name.endsWith('.test.mjs')).sort().map(name=>'tests/'+name));
-for (const name of ['income','image-studio','clockout','update-stability']) node('tests/'+name+'-browser.mjs');
+for (const name of ['income','clockout','update-stability']) node('tests/'+name+'-browser.mjs');
 checkMain();
 console.log('Release checks passed for',candidate);
