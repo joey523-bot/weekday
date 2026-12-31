@@ -43,7 +43,7 @@ import {
   repairRegion,
   maskBounds,
 } from "../scripts/utils/image-studio.js";
-import { localInpaintPixels } from "../scripts/utils/local-inpaint.js";
+import { intent, refineMatte, outputSize } from "../scripts/utils/image-studio.js";
 
 const credentials = { DASHSCOPE_API_KEY: "mock" };
 function edit(values = {}, env = credentials, cookie = VALID_COOKIE) {
@@ -63,7 +63,7 @@ function edit(values = {}, env = credentials, cookie = VALID_COOKIE) {
   });
 }
 
-test("cloud scope is explicit, masks required, ID photos never generated", async () => {
+test("cloud scope is explicit, masks required, ID extraction rejects masks", async () => {
   for (const args of [
     { mask: null },
     { tool: "idphoto" },
@@ -83,55 +83,6 @@ test("cloud scope is explicit, masks required, ID photos never generated", async
   assert.equal((await edit({}, { ...credentials, IMAGE_EDIT_PROVIDER: "openai" })).status, 503);
 });
 
-test("Qwen gets clean photo plus separate mask without a VL rewrite, no database writes", async (t) => {
-  const calls = [],
-    db = makeFakeSessionDB();
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    calls.push(url);
-    if (url === "https://results.test/image.png")
-      return new Response("sample", { headers: { "Content-Type": "image/png" } });
-    const body = JSON.parse(init.body),
-      items = body.input.messages[0].content;
-    assert.equal(body.model, "qwen-image-2.0-pro");
-    assert.deepEqual(
-      items.slice(0, 2),
-      ["original", "selection"].map((s) => ({ image: "data:image/png;base64," + btoa(s) })),
-    );
-    assert.deepEqual(body.parameters, { n: 1, prompt_extend: false, watermark: false });
-    assert.match(items[2].text, /只编辑图一/);
-    return Response.json({
-      output: { choices: [{ message: { content: [{ image: "https://results.test/image.png" }] } }] },
-    });
-  });
-  const response = await edit({ tool: "erase" }, { ...credentials, DB: db });
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get("Cache-Control"), /private/);
-  assert.equal(await response.text(), "sample");
-  assert.equal(db.writeQueries, 0);
-  assert.equal(calls.length, 2);
-  assert.ok(calls[0].includes("multimodal-generation"));
-});
-
-test("custom edits keep constraints, including explicit whole-image instructions", async (t) => {
-  const instruction = "只去掉右侧反光，不要提亮，不要换脸";
-  const captured = [];
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    captured.push(JSON.parse(init.body).input.messages[0].content);
-    return Response.json({
-      output: { choices: [{ message: { content: [{ image: "data:image/png;base64,AQID" }] } }] },
-    });
-  });
-  for (const values of [{}, { mask: null, scope: "all" }]) {
-    assert.equal((await edit({ tool: "custom", instruction, ...values })).status, 200);
-  }
-  assert.deepEqual(
-    captured.map((c) => c.length),
-    [3, 2],
-  );
-  for (const c of captured) assert.ok(c.at(-1).text.endsWith(instruction));
-  assert.doesNotMatch(captured[1].at(-1).text, /蒙版/);
-});
-
 test("watermark detection is optional and rejects malformed or oversized suggestions", async (t) => {
   const boxes = [[42, 80, 310, 144], [5, 10, 2, 0], [-1, 4, 8, 9], [0, 0, 990, 999], "words"];
   const spy = t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -141,35 +92,6 @@ test("watermark detection is optional and rejects malformed or oversized suggest
   const response = await edit({ tool: "detect", mask: null });
   assert.deepEqual((await response.json()).boxes, [boxes[0]]);
   assert.equal(spy.mock.callCount(), 1);
-});
-
-test("GPT multipart and Gemini use their own wire formats and correct image parts", async (t) => {
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url.includes("openai.com")) {
-      assert.match(url, /images\/edits$/);
-      assert.ok(init.body instanceof FormData);
-      assert.equal(await init.body.get("mask").text(), "selection");
-      assert.equal(await init.body.get("image").text(), "original");
-      assert.match(init.body.get("prompt"), /透明区域/);
-      return Response.json({ data: [{ b64_json: "AQID" }] });
-    }
-    const parts = JSON.parse(init.body).contents[0].parts;
-    assert.equal(parts.length, 3);
-    assert.equal(parts[0].inline_data.data, btoa("original"));
-    assert.equal(parts[1].inline_data.data, btoa("selection"));
-    assert.equal(init.headers["x-goog-api-key"], "gemini-test");
-    return Response.json({
-      candidates: [{ content: { parts: [{ inlineData: { data: "AQID", mimeType: "image/png" } }] } }],
-    });
-  });
-  for (const provider of ["openai", "gemini"]) {
-    const result = await edit(
-      { provider },
-      { OPENAI_API_KEY: "gpt-test", GEMINI_API_KEY: "gemini-test", IMAGE_EDIT_PROVIDER: provider },
-    );
-    assert.equal(result.status, 200);
-    assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], [1, 2, 3]);
-  }
 });
 
 test("private status reports provider capabilities but never API keys", async () => {
@@ -205,23 +127,6 @@ test("a blown-out provider result cannot affect unselected pixels or alpha", () 
   assert.deepEqual(portraitCrop(1200, 1600, "original", 1, 0.5, 0.5), [0, 0, 1200, 1600, 0, 0, 1200, 1600]);
 });
 
-test("local repair recovers a solid background, leaves unselected bytes untouched", () => {
-  const w = 121,
-    h = 107,
-    input = new Uint8ClampedArray(w * h * 4).fill(255),
-    mask = new Uint8ClampedArray(input.length);
-  assert.equal(localInpaintPixels(input, mask, w, h), null);
-  for (let x = 3; x < 40; x++)
-    for (let y = 12; y < 46; y++) {
-      const i = (x + y * w) * 4;
-      mask[i + 3] = 255;
-      input[i] = input[i + 1] = input[i + 2] = 0;
-    }
-  const output = localInpaintPixels(input, mask, w, h);
-  assert.ok(output.every((v) => v === 255));
-  assert.equal(input[(3 + 12 * w) * 4], 0);
-});
-
 test("local AI repair compensates uniform light shifts and rejects large drift", async () => {
   const { matchRepairLight } = await import("../scripts/utils/image-studio.js");
   const before = new Uint8ClampedArray(400),
@@ -234,60 +139,82 @@ test("local AI repair compensates uniform light shifts and rejects large drift",
   assert.throws(() => matchRepairLight(before, after.fill(255), mask), /光线或构图/);
 });
 
-test("vision downloads survive a canceled selection and are shared by retries", async () => {
-  const { runInNewContext } = await import("node:vm");
-  const { readFileSync } = await import("node:fs");
-  const handlers = {};
-  const origin = "https://app.test";
-  const url = origin + "/assets/vision/vision_wasm_internal.wasm";
-  const gate = Promise.withResolvers();
-  let downloads = 0,
-    cached;
-  const cache = {
-    async match() {
-      return cached?.clone();
-    },
-    async put(req, response) {
-      cached = response;
-    },
-  };
-  runInNewContext(readFileSync(new URL("../sw.js", import.meta.url), "utf8"), {
-    URL,
-    AbortSignal,
-    self: {
-      location: { origin },
-      addEventListener(name, fn) {
-        handlers[name] = fn;
-      },
-    },
-    caches: { open: async () => cache },
-    fetch: async (target, { signal }) => {
-      assert.equal(target, url);
-      downloads++;
-      await gate.promise;
-      signal.throwIfAborted();
-      return new Response("runtime");
-    },
+test("async task isolated by user, no credentials forwarded to storage", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "https://results.test/image.png") {
+      assert.equal(init.headers, undefined);
+      return new Response("image", { headers: { "Content-Type": "image/png" } });
+    }
+    assert.equal(init.headers.Authorization, "Bearer mock");
+    if (url.endsWith("/tasks/job-id"))
+      return Response.json({
+        output: {
+          task_status: "SUCCEEDED",
+          choices: [{ message: { content: [{ image: "https://results.test/image.png" }] } }],
+        },
+      });
+    assert.ok(url.endsWith("/aigc/image-generation/generation"));
+    assert.equal(init.headers["X-DashScope-Async"], "enable");
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, "qwen-image-2.1-pro");
+    assert.equal(body.parameters.n, 1);
+    calls.push(body);
+    return Response.json({ output: { task_id: "job-id" } });
   });
-  const request = (signal) => {
-    let result;
-    handlers.fetch({
-      request: new Request(url, { signal }),
-      waitUntil() {},
-      respondWith(response) {
-        result = response;
-      },
-    });
-    return result.then((response) => response.text());
-  };
-  const first = new AbortController();
-  const pending = request(first.signal);
-  await new Promise((resolve) => setImmediate(resolve));
-  first.abort();
-  const retry = request();
-  await new Promise((resolve) => setImmediate(resolve));
-  gate.resolve();
-  assert.deepEqual(await Promise.all([pending, retry]), ["runtime", "runtime"]);
-  assert.equal(await request(), "runtime");
-  assert.equal(downloads, 1);
+  for (const params of [
+    {},
+    { tool: "erase" },
+    { tool: "custom", scope: "all", mask: null, instruction: "换蓝衣" },
+    { tool: "idphoto", mask: null },
+  ]) {
+    const r = await edit({ ...params, size: "1024*1024" });
+    assert.equal(r.status, 202);
+    const { task } = await r.json();
+    const other = makeFakeSessionDB();
+    other.prepare = () => ({ bind: () => ({ first: async () => ({ user_id: "other", username: "guest" }) }) });
+    assert.equal((await edit({ task }, { ...credentials, DB: other })).status, 403);
+    assert.equal((await edit({ task: task + "x" })).status, 403);
+    const result = await edit({ task });
+    assert.equal(await result.text(), "image");
+    assert.match(result.headers.get("Cache-Control"), /no-store/);
+  }
+  assert.deepEqual(
+    calls.map((b) => b.input.messages[0].content.length),
+    [3, 3, 2, 2],
+  );
+  assert.match(calls[3].input.messages[0].content.at(-1).text, /透明/);
+  assert.match(calls[2].input.messages[0].content.at(-1).text, /换蓝衣/);
+  assert.equal((await edit({ size: "1*1" })).status, 400);
+});
+test("no provider secrets in errors", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ code: "InvalidApiKey", message: "secret" }, { status: 401 }),
+  );
+  const result = await edit();
+  assert.equal(result.status, 403);
+  assert.doesNotMatch(await result.text(), /secret/);
+});
+test("automatic intent, reuse and dimensions", () => {
+  assert.deepEqual(intent("证件照换成红底一寸"), { tool: "idphoto", color: "#d92b2b", size: "one" });
+  assert.equal(intent("换成白色", true).color, "#ffffff");
+  assert.equal(intent("去掉水印").tool, "watermark");
+  assert.equal(intent("移除左边的人").tool, "erase");
+  assert.equal(intent("把衣服换成蓝色").tool, "custom");
+  assert.throws(() => outputSize(500, 6000));
+  assert.equal(outputSize(300, 300), "768*768");
+});
+test("matte uses original interior and rejects flat opaque output", () => {
+  const input = new Uint8ClampedArray(20 * 20 * 4).fill(255),
+    alpha = input.slice();
+  assert.throws(() => refineMatte(input, alpha, 20, 20), /透明/);
+  for (let i = 0; i < input.length; i += 4) {
+    const x = (i / 4) % 20;
+    input.set(x < 10 ? [0, 0, 250, 255] : x === 10 ? [0, 0, 125, 255] : [0, 0, 0, 255], i);
+    alpha[i + 3] = x < 10 ? 0 : 255;
+  }
+  refineMatte(input, alpha, 20, 20);
+  assert.deepEqual([...input.slice(60, 64)], [0, 0, 0, 255]);
+  assert.equal(input[3], 0);
+  assert.equal(input[42], 0);
 });

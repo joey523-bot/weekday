@@ -1,6 +1,5 @@
 import {
   matchRepairLight,
-  adjustLight,
   blobOf,
   canvas2d,
   checkAspect,
@@ -9,173 +8,222 @@ import {
   maskBounds,
   release,
   repairRegion,
+  outputSize,
+  portraitCrop,
+  refineMatte,
 } from "../utils/image-studio.js";
 
 const ENDPOINT = "/api/image/edit";
-export async function imageCapabilities(signal) {
-  const resp = await fetch(ENDPOINT, { signal, cache: "no-store" });
-  return resp.ok ? resp.json() : {};
-}
 
-async function request(tool, canvas, options, signal, mask) {
-  const body = new FormData();
-  body.set("tool", tool);
-  for (const [k, v] of Object.entries(options)) body.set(k, v);
-  body.set("image", await blobOf(canvas), "input.png");
-  if (mask) body.set("mask", await blobOf(mask), "mask.png");
-  const resp = await fetch(ENDPOINT, { method: "POST", body, signal, cache: "no-store" });
-  if (!resp.ok) throw Error((await resp.json().catch(() => null))?.error || "云端服务暂不可用。");
-  if (tool === "detect") return (await resp.json()).boxes;
-  if (!resp.headers.get("Content-Type")?.startsWith("image/")) throw Error("返回结果不是图片。");
-  const blob = await resp.blob();
-  if (blob.size > 24 * 1024 * 1024) throw Error("返回图片过大。");
-  return createImageBitmap(blob);
-}
-
-export async function detectWatermarks(source, signal) {
-  const { width, height } = fitImageDimensions(source.width, source.height, 1280);
-  const thumb = canvas2d(width, height);
-  thumb.drawImage(source, 0, 0, width, height);
-  try {
-    return await request("detect", thumb.canvas, {}, signal);
-  } finally {
-    release(thumb.canvas);
-  }
-}
-
-function localRepair(pixels, mask, signal) {
+function pause(signal) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const worker = new Worker(new URL("../utils/repair-worker.js", import.meta.url), { type: "module" });
-    function done(result) {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
       signal.removeEventListener("abort", stop);
-      worker.terminate();
-      if (result) resolve(result);
-      else reject(Error("本地处理未完成，请缩小选区重试。"));
-    }
-    const stop = () => done(null);
+      resolve();
+    }, 2000);
     signal.addEventListener("abort", stop, { once: true });
-    worker.onmessage = (e) => done(e.data);
-    worker.onerror = stop;
-    worker.postMessage({ pixels: pixels.data, mask: mask.data, width: pixels.width, height: pixels.height }, [
-      pixels.data.buffer,
-      mask.data.buffer,
-    ]);
   });
 }
 
-function uploadMask(mask, native) {
-  const ctx = canvas2d(mask.width, mask.height);
-  const bytes = mask.data;
-  for (let i = 0; i < bytes.length; i += 4) {
-    const selected = bytes[i + 3] > 0;
-    bytes[i] = bytes[i + 1] = bytes[i + 2] = selected ? 255 : 0;
-    bytes[i + 3] = native && selected ? 0 : 255;
+// Retry status reads only. Repeating the original POST could bill the same edit twice.
+async function request(fields, signal, status) {
+  let body = new FormData();
+  for (const [k, v] of Object.entries(fields)) body.set(k, v);
+  let failures = 0;
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    let resp;
+    try {
+      resp = await fetch(ENDPOINT, {
+        method: "POST",
+        body,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+        cache: "no-store",
+      });
+    } catch (e) {
+      signal.throwIfAborted();
+      if (body.has("task") && ++failures <= 2) {
+        status("网络不稳，正在重新查询");
+        await pause(signal);
+        continue;
+      }
+      throw Error("网络中断，无法确认云端结果。请稍后再试，未自动重复提交。");
+    }
+    if (!resp.ok) {
+      if (body.has("task") && resp.status >= 500 && ++failures <= 2) {
+        status("正在重新查询结果");
+        await pause(signal);
+        continue;
+      }
+      throw Error((await resp.json().catch(() => null))?.error || "修图服务暂时不可用，已保留原图。");
+    }
+    if (resp.status === 202) {
+      const { task, state } = await resp.json();
+      if (!task) throw Error("缺少修图任务编号。");
+      status(state === "PENDING" ? "正在排队" : "AI 正在修图");
+      body = new FormData();
+      body.set("task", task);
+      await pause(signal);
+      continue;
+    }
+    if (fields.tool === "detect") return (await resp.json()).boxes;
+    if (!resp.headers.get("Content-Type")?.startsWith("image/")) throw Error("没有收到图片，请刷新应用。");
+    status("正在合成图片");
+    const blob = await resp.blob();
+    if (blob.size > 24 * 1024 * 1024) throw Error("返回图片过大。");
+    return createImageBitmap(blob);
   }
-  ctx.putImageData(mask, 0, 0);
+  throw Error("等待超过 3 分钟，已停止查询。已提交的任务可能仍会计费。");
+}
+
+function scaled(source, maxEdge) {
+  const { width, height } = fitImageDimensions(source.width, source.height, maxEdge);
+  const ctx = canvas2d(width, height);
+  ctx.drawImage(source, 0, 0, width, height);
+  return ctx;
+}
+
+async function generate(tool, canvas, instruction, signal, status, mask) {
+  const size = outputSize(canvas.width, canvas.height);
+  const fields = { tool, provider: "dashscope", size, instruction, image: await blobOf(canvas) };
+  if (mask) fields.mask = await blobOf(mask);
+  else fields.scope = "all";
+  status("正在提交照片");
+  const bitmap = await request(fields, signal, status);
+  try {
+    signal.throwIfAborted();
+    checkAspect(canvas.width, canvas.height, bitmap.width, bitmap.height);
+    return bitmap;
+  } catch (e) {
+    bitmap.close();
+    throw e;
+  }
+}
+
+export async function extractPortrait(source, signal, status) {
+  const input = scaled(source, 1536);
+  let bitmap, matte;
+  try {
+    bitmap = await generate("idphoto", input.canvas, "", signal, status);
+    const { width: w, height: h } = input.canvas;
+    matte = canvas2d(w, h);
+    matte.drawImage(bitmap, 0, 0, w, h);
+    const alpha = matte.getImageData(0, 0, w, h);
+    const original = input.getImageData(0, 0, w, h);
+    refineMatte(original.data, alpha.data, w, h);
+    input.putImageData(original, 0, 0);
+    return input.canvas;
+  } catch (e) {
+    release(input.canvas);
+    throw e;
+  } finally {
+    release(bitmap, matte?.canvas);
+  }
+}
+
+export function portraitOutput(layer, sourceWidth, sourceHeight, color, size) {
+  const [x, y, w, h, , , tw, th] = portraitCrop(sourceWidth, sourceHeight, size);
+  const ctx = canvas2d(tw, th);
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, tw, th);
+  const sx = layer.width / sourceWidth,
+    sy = layer.height / sourceHeight;
+  ctx.drawImage(layer, x * sx, y * sy, w * sx, h * sy, 0, 0, tw, th);
   return ctx.canvas;
 }
 
-// Provider output is untrusted. Always composite against the untouched working image.
-export async function editImage({
-  source,
-  selection,
-  tool,
-  engine,
-  provider,
-  instruction,
-  brightness,
-  contrast,
-  signal,
-}) {
-  const w = source.width,
-    h = source.height;
-  let region = { x: 0, y: 0, width: w, height: h };
-  if (selection) {
-    const { width, height } = selection.canvas;
-    const box = maskBounds(selection.getImageData(0, 0, width, height).data, width, height);
-    if (!box) throw Error("请先点选、框选或涂抹要修改的区域。");
-    if (box.count >= 0.95 * width * height) throw Error("选区几乎覆盖全图，请缩小范围。");
-    region = repairRegion(box, w, h, w / width, h / height);
-  }
-  const { x, y, width: rw, height: rh } = region;
-  const result = canvas2d(w, h);
-  result.drawImage(source, 0, 0);
-  let patch, mask, guide, bitmap, band;
+async function locate(source, target, instruction, signal, status) {
+  status(target === "watermark" ? "正在定位水印" : "正在寻找要消除的对象");
+  const thumb = scaled(source, 1280);
   try {
-    if (engine === "light") {
-      // Work in strips at full resolution without allocating another full photo.
-      if (selection) band = canvas2d(rw, Math.min(256, rh));
-      for (let row = 0; row < rh; row += 256) {
-        const rows = Math.min(256, rh - row);
-        const pixels = result.getImageData(x, y + row, rw, rows);
-        if (band) {
-          const light = pixels.data.slice();
-          adjustLight(light, brightness, contrast);
-          band.clearRect(0, 0, rw, rows);
-          band.drawImage(selection.canvas, -x, -y - row, w, h);
-          compositePatch(pixels.data, light, band.getImageData(0, 0, rw, rows).data);
-        } else adjustLight(pixels.data, brightness, contrast);
-        result.putImageData(pixels, x, y + row);
-      }
-      return result.canvas;
+    const boxes = await request(
+      { tool: "detect", target, instruction, image: await blobOf(thumb.canvas) },
+      signal,
+      status,
+    );
+    const { width: w, height: h } = thumb.canvas;
+    thumb.clearRect(0, 0, w, h);
+    const margin = Math.max(3, Math.round(Math.max(w, h) * 0.006));
+    for (const [x, y, right, bottom] of boxes) {
+      thumb.fillRect(
+        (x * w) / 1000 - margin,
+        (y * h) / 1000 - margin,
+        ((right - x) * w) / 1000 + 2 * margin,
+        ((bottom - y) * h) / 1000 + 2 * margin,
+      );
     }
-    const { width, height } = fitImageDimensions(rw, rh, engine === "local" ? 1200 : 1536);
+    const bounds = maskBounds(thumb.getImageData(0, 0, w, h).data, w, h);
+    if (!bounds || bounds.count > w * h * (target === "watermark" ? 0.35 : 0.65))
+      throw Error("没有可靠定位到目标，请描述目标的位置和外观再试。");
+    // Keep the outside transparent for the final composite.
+    thumb.globalCompositeOperation = "source-in";
+    thumb.fillStyle = "white";
+    thumb.fillRect(0, 0, w, h);
+    return {
+      mask: thumb.canvas,
+      region: repairRegion(bounds, source.width, source.height, source.width / w, source.height / h),
+    };
+  } catch (e) {
+    release(thumb.canvas);
+    throw e;
+  }
+}
+
+export async function editImage(source, tool, instruction, signal, status) {
+  const { width: w, height: h } = source;
+  let patch, guide, bitmap, mask, result, band;
+  try {
+    let region = { x: 0, y: 0, width: w, height: h };
+    if (tool !== "custom") ({ mask, region } = await locate(source, tool, instruction, signal, status));
+    const { x, y, width: rw, height: rh } = region;
+    const { width, height } = fitImageDimensions(rw, rh, 1536);
     patch = canvas2d(width, height);
     patch.drawImage(source, x, y, rw, rh, 0, 0, width, height);
-    if (selection) {
-      mask = canvas2d(width, height);
-      mask.drawImage(selection.canvas, (-x * width) / rw, (-y * height) / rh, (w * width) / rw, (h * height) / rh);
+    if (mask) {
+      guide = canvas2d(width, height);
+      guide.drawImage(mask, (-x * width) / rw, (-y * height) / rh, (w * width) / rw, (h * height) / rh);
+      guide.globalCompositeOperation = "destination-over";
+      guide.fillStyle = "black";
+      guide.fillRect(0, 0, width, height);
     }
-    if (engine === "local") {
-      const fixed = await localRepair(
-        patch.getImageData(0, 0, width, height),
-        mask.getImageData(0, 0, width, height),
-        signal,
-      );
-      patch.putImageData(new ImageData(fixed, width, height), 0, 0);
-    } else if (engine === "cloud") {
-      if (mask) guide = uploadMask(mask.getImageData(0, 0, width, height), provider === "openai");
-      bitmap = await request(
-        tool,
-        patch.canvas,
-        { scope: mask ? "local" : "all", provider, instruction },
-        signal,
-        guide,
-      );
-      signal.throwIfAborted();
-      checkAspect(width, height, bitmap.width, bitmap.height);
-      const before = mask && tool !== "custom" ? patch.getImageData(0, 0, width, height) : null;
-      patch.clearRect(0, 0, width, height);
-      patch.drawImage(bitmap, 0, 0, width, height);
-      if (before) {
-        const after = patch.getImageData(0, 0, width, height);
-        matchRepairLight(before.data, after.data, mask.getImageData(0, 0, width, height).data);
-        patch.putImageData(after, 0, 0);
-      }
-    } else throw Error("不支持的处理方式");
-    if (!selection) result.drawImage(patch.canvas, 0, 0, w, h);
-    else {
-      // Use strips to bound peak memory, and the original mask, not a resized model response.
-      band = canvas2d(rw, Math.min(256, rh));
-      for (let row = 0; row < rh; row += 256) {
-        const rows = Math.min(256, rh - row);
-        band.clearRect(0, 0, rw, rows);
-        band.drawImage(patch.canvas, 0, -row, rw, rh);
-        const change = band.getImageData(0, 0, rw, rows);
-        band.clearRect(0, 0, rw, rows);
-        band.drawImage(selection.canvas, -x, -y - row, w, h);
-        const original = result.getImageData(x, y + row, rw, rows);
-        compositePatch(original.data, change.data, band.getImageData(0, 0, rw, rows).data);
-        result.putImageData(original, x, y + row);
-      }
+    bitmap = await generate(tool, patch.canvas, instruction, signal, status, guide?.canvas);
+    const before = mask && patch.getImageData(0, 0, width, height);
+    patch.clearRect(0, 0, width, height);
+    patch.drawImage(bitmap, 0, 0, width, height);
+    result = canvas2d(w, h);
+    if (!mask) {
+      result.drawImage(patch.canvas, 0, 0, w, h);
+      return result.canvas;
+    }
+    const after = patch.getImageData(0, 0, width, height);
+    const selection = guide.getImageData(0, 0, width, height).data;
+    for (let i = 0; i < selection.length; i += 4) selection[i + 3] = selection[i];
+    matchRepairLight(before.data, after.data, selection);
+    patch.putImageData(after, 0, 0);
+    result.drawImage(source, 0, 0);
+    band = canvas2d(rw, Math.min(256, rh));
+    for (let row = 0; row < rh; row += 256) {
+      const rows = Math.min(256, rh - row);
+      band.clearRect(0, 0, rw, rows);
+      band.drawImage(patch.canvas, 0, -row, rw, rh);
+      const change = band.getImageData(0, 0, rw, rows);
+      band.clearRect(0, 0, rw, rows);
+      band.drawImage(mask, -x, -y - row, w, h);
+      const original = result.getImageData(x, y + row, rw, rows);
+      compositePatch(original.data, change.data, band.getImageData(0, 0, rw, rows).data);
+      result.putImageData(original, x, y + row);
     }
     return result.canvas;
   } catch (e) {
-    release(result.canvas);
+    release(result?.canvas);
     throw e;
   } finally {
-    bitmap?.close();
-    release(patch?.canvas, mask?.canvas, guide, band?.canvas);
+    release(patch?.canvas, guide?.canvas, mask, bitmap, band?.canvas);
   }
 }

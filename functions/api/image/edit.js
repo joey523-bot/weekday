@@ -11,35 +11,18 @@ function allowed(env, phone) {
   return !raw || raw.split(/[,\s]+/).some((item) => item.replace(/\D/g, "") === String(phone).replace(/\D/g, ""));
 }
 
-// Explicit selection never silently sends a photo to a different provider.
 function provider(env) {
-  const choices = {
-    dashscope: {
-      key: env.DASHSCOPE_API_KEY,
-      base: env.DASHSCOPE_BASE_URL || "https://dashscope.aliyuncs.com",
-      model: env.DASHSCOPE_MODEL || "qwen-image-2.0-pro",
-      vl: env.DASHSCOPE_VL_MODEL || "qwen3-vl-plus",
-      run: dashscope,
-    },
-    gemini: {
-      key: env.GEMINI_API_KEY,
-      base: env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com",
-      model: env.GEMINI_MODEL || "gemini-2.5-flash-image",
-      run: gemini,
-    },
-    openai: {
-      key: env.OPENAI_API_KEY,
-      base: "https://api.openai.com",
-      model: env.OPENAI_IMAGE_MODEL || "gpt-image-2",
-      run: openai,
-    },
+  const configured = String(env.IMAGE_EDIT_PROVIDER || env.WATERMARK_PROVIDER || "dashscope")
+    .trim()
+    .toLowerCase();
+  const key = env.DASHSCOPE_API_KEY?.trim();
+  if (!key || configured !== "dashscope") return null;
+  return {
+    id: "dashscope",
+    key,
+    base: (env.DASHSCOPE_BASE_URL || "https://dashscope.aliyuncs.com").replace(/\/+$/, ""),
+    vl: env.DASHSCOPE_VL_MODEL || "qwen3-vl-plus",
   };
-  const id =
-    String(env.IMAGE_EDIT_PROVIDER || env.WATERMARK_PROVIDER || "")
-      .trim()
-      .toLowerCase() || Object.keys(choices).find((k) => choices[k].key?.trim());
-  const p = choices[id];
-  return p?.key?.trim() ? { ...p, id, base: p.base.replace(/\/+$/, "") } : null;
 }
 
 export async function onRequestGet(context) {
@@ -51,6 +34,7 @@ export async function onRequestGet(context) {
 }
 
 function base64(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
   let binary = "";
   for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
   return btoa(binary);
@@ -59,56 +43,89 @@ async function dataUrl(file) {
   return "data:" + file.type + ";base64," + base64(new Uint8Array(await file.arrayBuffer()));
 }
 
-async function post(p, path, payload, signal) {
-  const headers = {};
-  let body = payload;
-  if (!(body instanceof FormData)) {
-    headers["Content-Type"] = "application/json";
-    body = JSON.stringify(payload);
-  }
-  if (p.id === "gemini") headers["x-goog-api-key"] = p.key;
-  else headers.Authorization = "Bearer " + p.key;
-  const response = await fetch(p.base + path, { method: "POST", headers, body, signal });
-  if (!response.ok) throw Object.assign(Error(), { status: response.status });
-  return response.json();
-}
-
-function image(body, mime = "image/png") {
-  if (!body || !["image/png", "image/jpeg", "image/webp"].includes(mime)) throw Error();
-  return new Response(body, { headers: { "Content-Type": mime, ...PRIVATE } });
-}
-function inline(data, mime) {
-  if (!data || data.length > 24 * MB) throw Error();
-  const s = atob(data),
-    bytes = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
-  return image(bytes, mime);
-}
-
-// Only locate candidate boxes. The user sees and can correct them before any edit.
-async function detect(p, file, signal) {
-  const data = await post(
-    p,
-    "/compatible-mode/v1/chat/completions",
-    {
-      model: p.vl,
-      temperature: 0,
-      max_tokens: 512,
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "image_url", image_url: { url: await dataUrl(file) } },
-            {
-              type: "text",
-              text: '仅定位叠加的平台水印、账号角标、平台logo，排除原图配文、字幕、正文和正常招牌。仅返回 JSON {"boxes":[[左,上,右,下]]}，坐标相对图片宽高归一化到0至1000，紧贴水印边缘，不确定时返回空数组。',
-            },
-          ],
-        },
-      ],
-    },
+async function api(p, path, signal, payload, asyncTask = false) {
+  const headers = { Authorization: "Bearer " + p.key, "Content-Type": "application/json" };
+  if (asyncTask) headers["X-DashScope-Async"] = "enable";
+  const response = await fetch(p.base + path, {
+    method: payload ? "POST" : "GET",
+    headers,
     signal,
-  );
+    redirect: "error",
+    body: payload && JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data || data.code || data.output?.task_status === "FAILED") {
+    const code = String(data?.output?.code || data?.code || "");
+    throw Object.assign(Error(), { status: response.status, code });
+  }
+  return data;
+}
+
+// Bind the opaque task ID to the requesting account without storing photos or jobs in D1.
+async function ticket(p, user, id, expires) {
+  const encode = (s) => new TextEncoder().encode(s);
+  const key = await crypto.subtle.importKey("raw", encode(p.key), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+  const sig = await crypto.subtle.sign("HMAC", key, encode(JSON.stringify(["studio", user, id, expires])));
+  return [id, expires, base64(new Uint8Array(sig))].join(".");
+}
+
+async function poll(p, user, token, signal) {
+  const [id, expires] = token.split(".");
+  if (
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(id) ||
+    !/^\d{13}$/.test(expires) ||
+    Date.now() >= Number(expires) ||
+    token !== (await ticket(p, user, id, expires))
+  )
+    return error("任务无效或已过期。", 403);
+  const { output } = await api(p, "/api/v1/tasks/" + id, signal);
+  if (["PENDING", "RUNNING"].includes(output?.task_status))
+    return reply({ task: token, state: output.task_status }, 202);
+  if (output?.task_status !== "SUCCEEDED") return error("任务已取消或过期，原图已保留。", 410);
+  const url = output.choices?.[0]?.message?.content?.find((v) => v.image)?.image || output.results?.[0]?.url;
+  if (!url || new URL(url).protocol !== "https:") return error("百炼没有返回有效图片。", 502);
+  // Never forward the API key to the object store.
+  const out = await fetch(url, { signal, redirect: "error" });
+  const mime = out.headers.get("content-type")?.split(";")[0];
+  if (
+    !out.ok ||
+    !out.body ||
+    !["image/png", "image/webp", "image/jpeg", "application/octet-stream"].includes(mime)
+  )
+    return error("处理完成，但下载图片失败。", 502);
+  return new Response(out.body, {
+    headers: { "Content-Type": mime === "application/octet-stream" ? "image/png" : mime, ...PRIVATE },
+  });
+}
+
+// A failed localization must not escalate a small repair to a full photo rewrite.
+async function detect(p, file, signal, target, instruction) {
+  const people = target === "erase";
+  const task = people
+    ? "只定位要求消除的具体人物或物体，排除前景主体。消除路人时保留主角，包含需要消除的人的四肢、随身物和投影。"
+    : "只定位要求移除的叠加水印、账号角标和平台标志，排除字幕、招牌与正常配文。";
+  const data = await api(p, "/compatible-mode/v1/chat/completions", signal, {
+    model: p.vl,
+    temperature: 0,
+    max_tokens: 512,
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "image_url", image_url: { url: await dataUrl(file) } },
+          {
+            type: "text",
+            text:
+              task +
+              '每个目标给出紧贴边缘的框，坐标相对图片宽高归一化至0到1000。仅输出JSON {"boxes":[[左,上,右,下]]}。不确定时返回空数组。用户要求：' +
+              instruction,
+          },
+        ],
+      },
+    ],
+  });
   const text = data.choices?.[0]?.message?.content || "";
   const boxes = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)).boxes;
   if (!Array.isArray(boxes)) throw Error();
@@ -121,80 +138,63 @@ async function detect(p, file, signal) {
           b.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000) &&
           b[2] > b[0] &&
           b[3] > b[1] &&
-          (b[2] - b[0]) * (b[3] - b[1]) <= 180000,
+          (b[2] - b[0]) * (b[3] - b[1]) <= (people ? 550000 : 180000),
       )
       .slice(0, 8),
   });
 }
 
-export function buildFinalEditPrompt({ tool, instruction, local, native }) {
+function prompt(tool, instruction, local) {
+  if (tool === "idphoto")
+    return "提取照片中的完整证件照人物，输出带真实透明通道的透明背景 PNG（RGBA）。保留发丝、耳朵和衣领，人物内部完全不透明。保持原图画布、边缘位置和大小，不移动、不缩放、不裁切、不美化。不要绘制棋盘格或纯色底。";
   const task =
     tool === "custom"
       ? instruction
       : tool === "erase"
-        ? "移除选区中的指定人物或物品，用周围环境自然补全空缺。"
-        : "只去掉选区内的叠加水印，延续周围纹理并保留原配文和字幕。";
+        ? "移除选区中的人物或物品及其投影，用周围环境自然补全空缺，保持透视和纹理连贯。具体目标：" + instruction
+        : "只去掉选区内的叠加水印，补回原来的纹理，保留原配文和字幕。" + instruction;
   const area = local
-    ? native
-      ? "仅修改蒙版透明区域。"
-      : "图一是原图，图二仅为位置蒙版。只编辑图一中对应白色的区域，黑色对应区域保持原样，不要画出蒙版。"
+    ? "图一是原图，图二是独立黑白蒙版。只编辑图一中对应白色的区域，黑色对应区域保持原样，不要画出蒙版。"
     : "";
-  return (
-    area + "按原图比例和原有位置输出一张图片，除明确要求外保留曝光、色彩、人物五官和原有文字。用户要求：" + task
-  );
+  return area + "保持原图画幅、位置与比例，除明确要求外保留光线、色彩、人物五官和原有文字。" + task;
 }
 
-async function dashscope(p, { file, mask, prompt, signal }) {
+async function submit(p, user, file, mask, tool, instruction, size, signal) {
   const content = [{ image: await dataUrl(file) }];
   if (mask) content.push({ image: await dataUrl(mask) });
-  content.push({ text: prompt });
-  const data = await post(
+  content.push({ text: prompt(tool, instruction, !!mask) });
+  const { output } = await api(
     p,
-    "/api/v1/services/aigc/multimodal-generation/generation",
+    "/api/v1/services/aigc/image-generation/generation",
+    signal,
     {
-      model: p.model,
+      model: "qwen-image-2.1-pro",
       input: { messages: [{ role: "user", content }] },
-      parameters: { n: 1, prompt_extend: false, watermark: false },
+      parameters: { n: 1, prompt_extend: tool === "idphoto", watermark: false, size },
     },
-    signal,
+    true,
   );
-  const url = data.output?.choices?.[0]?.message?.content?.find((v) => v.image)?.image;
-  if (!url) throw Error();
-  if (url.startsWith("data:image/")) return inline(url.split(",")[1], url.slice(5, url.indexOf(";")));
-  if (new URL(url).protocol !== "https:") throw Error();
-  const out = await fetch(url, { signal, redirect: "error" });
-  if (!out.ok) throw Error();
-  return image(out.body, (out.headers.get("content-type") || "image/png").split(";")[0]);
+  if (!output?.task_id) return error("百炼没有返回任务编号，请检查模型权限。", 502);
+  const token = await ticket(p, user, output.task_id, String(Date.now() + 15 * 60000));
+  return reply({ task: token, state: "PENDING" }, 202);
 }
 
-async function gemini(p, { file, mask, prompt, signal }) {
-  const parts = [];
-  for (const f of [file, mask].filter(Boolean))
-    parts.push({ inline_data: { mime_type: f.type, data: (await dataUrl(f)).split(",")[1] } });
-  parts.push({ text: prompt });
-  const data = await post(
-    p,
-    "/v1beta/models/" + encodeURIComponent(p.model) + ":generateContent",
-    {
-      contents: [{ parts }],
-      generationConfig: { responseModalities: ["IMAGE"] },
-    },
-    signal,
-  );
-  const part = data.candidates?.[0]?.content?.parts?.find((v) => v.inlineData || v.inline_data);
-  const value = part?.inlineData || part?.inline_data;
-  return inline(value?.data, value?.mimeType || value?.mime_type);
+function diagnostic(e) {
+  // No error payloads, signed URLs or provider messages in the response.
+  const code = /^[a-zA-Z][a-zA-Z.0-9_]{1,64}$/.test(e.code || "") ? e.code : e.status;
+  return code ? " (" + code + ")" : "";
 }
 
-async function openai(p, { file, mask, prompt, signal }) {
-  const form = new FormData();
-  form.set("model", p.model);
-  form.set("image", file, "input.png");
-  if (mask) form.set("mask", mask, "mask.png");
-  form.set("prompt", prompt);
-  form.set("output_format", "png");
-  const data = await post(p, "/v1/images/edits", form, signal);
-  return inline(data.data?.[0]?.b64_json);
+function failure(e) {
+  if (e.name === "TimeoutError" || e.name === "AbortError") return error("百炼请求超时，原图已保留。", 504);
+  if (e.status === 429 || e.status === 402 || /quota|arrear|balance/i.test(e.code))
+    return error("百炼限流或额度不足，请检查用量。", 429);
+  if ([401, 403].includes(e.status) || /accessdenied|invalidapikey/i.test(e.code))
+    return error("百炼密钥、地域或模型权限不可用。", 403);
+  if (/inappropriate|inspection|sensitive/i.test(e.code)) return error("图片或描述未通过内容审核。", 422);
+  if (e.status === 400 || /invalidparameter|modelnotfound/i.test(e.code))
+    return error("百炼未接受图片或请求参数，请检查尺寸及模型配置。" + diagnostic(e), 422);
+  return error("百炼未返回可用结果，原图已保留。" + diagnostic(e), 502);
 }
 
 export async function onRequestPost(context) {
@@ -206,35 +206,41 @@ export async function onRequestPost(context) {
   if (!p) return error("暂未配置云端修图。", 503);
   if (Number(request.headers.get("content-length")) > 13 * MB) return error("图片过大。", 413);
   const form = await request.formData().catch(() => null);
+  const user = auth.session.user_id;
+  const signal = AbortSignal.timeout(35000);
+  if (form?.has("task")) {
+    try {
+      return await poll(p, user, String(form.get("task")), signal);
+    } catch (e) {
+      return failure(e);
+    }
+  }
   const file = form?.get("image"),
     mask = form?.get("mask"),
     tool = form?.get("tool");
   const instruction = String(form?.get("instruction") || "").trim();
-  if (!["detect", "watermark", "erase", "custom"].includes(tool)) return error("不支持该云端操作。");
+  if (!["detect", "watermark", "erase", "custom", "idphoto"].includes(tool)) return error("不支持该云端操作。");
   if (!file?.size || !["image/png", "image/jpeg", "image/webp"].includes(file.type))
     return error("请上传有效图片。");
   if (file.size > 10 * MB || mask?.size > 2 * MB) return error("图片过大，请缩小选区。", 413);
-  if (tool === "custom" && (!instruction || instruction.length > 500)) return error("请输入 1 至 500 字修图要求。");
-  if (tool === "detect" && !p.vl) return error("当前服务不支持自动定位，请手动框选。");
-  const local = tool !== "detect" && !(tool === "custom" && form.get("scope") === "all");
+  if ((tool === "custom" && !instruction) || instruction.length > 500)
+    return error("请输入 1 至 500 字修图要求。");
+  const local = !["detect", "idphoto"].includes(tool) && !(tool === "custom" && form.get("scope") === "all");
   if (local && (!mask?.size || mask.type !== "image/png")) return error("请先选择修改范围。");
   if (!local && mask) return error("操作与选区不匹配。");
   if (tool !== "detect" && form.get("provider") !== p.id) return error("服务已变更，请重新打开图片处理。", 409);
-  const ctrl = new AbortController(),
-    abort = () => ctrl.abort();
-  const timer = setTimeout(abort, tool === "detect" ? 25000 : 110000);
-  request.signal?.addEventListener("abort", abort, { once: true });
+  const size = form.get("size") || undefined;
+  if (size) {
+    const [w, h] = String(size).split("*").map(Number);
+    if (!/^\d{2,4}\*\d{2,4}$/.test(size) || w * h < 512 ** 2 || w * h > 2048 ** 2 || Math.max(w / h, h / w) > 8)
+      return error("图片比例或尺寸超出支持范围。");
+  }
+  const target = form.get("target") || "watermark";
+  if (!["watermark", "erase"].includes(target)) return error("不支持的定位目标。");
   try {
-    if (tool === "detect") return await detect(p, file, ctrl.signal);
-    const prompt = buildFinalEditPrompt({ tool, instruction, local, native: p.id === "openai" });
-    return await p.run(p, { file, mask, prompt, signal: ctrl.signal });
+    if (tool === "detect") return await detect(p, file, signal, target, instruction);
+    return await submit(p, user, file, mask, tool, instruction, size, signal);
   } catch (e) {
-    if (ctrl.signal.aborted) return error("云端处理超时，请稍后重试。", 504);
-    if (e.status === 429) return error("云端请求频繁或额度不足。", 429);
-    if ([401, 403].includes(e.status)) return error("云端密钥或模型权限不可用。", 502);
-    return error("云端未返回有效结果，原图未修改。请调整选区或重试。", 502);
-  } finally {
-    clearTimeout(timer);
-    request.signal?.removeEventListener("abort", abort);
+    return failure(e);
   }
 }

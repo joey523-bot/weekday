@@ -4,5 +4,9 @@ outputs/
 work/
 node_modules/
 .wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
 workers/**/node_modules/
 output/playwright/

@@ -196,36 +196,17 @@ git push origin main
 
 ## 图片处理
 
-入口在「我的 → 图片处理」。手机下方和桌面右侧提供同一套编辑操作。涂抹或框选后可以擦除多选部分、撤销、重做、缩放和平移。按住对比查看本步修改前的照片。「继续修图」将当前结果用作下一步底图，关闭编辑器会清空会话。
+从「我的 → 图片处理」选择照片，输入要求或使用四个快捷语句。发送后由阿里云百炼处理图片和描述。可以基于当前效果继续修改，按住查看原图，或还原最初的照片。关闭对话框清空内存中的图片。保存为 PNG，不保留 EXIF、HDR 或原有色彩配置。
 
-- 去水印支持本地手工框选和涂抹。配置百炼后可先用云端识别候选框，检查或修正后再消除。大面积水印盖住配文时无法保证找回被遮挡的原文。
-- 消路人支持本机点选分割、追加和擦除。橙色选区包含边缘余量。补背景可能重复纹理或产生接缝，可调整选区或选择云端精修。
-- 证件照在本机抠图，切换红、白、蓝或自定义底色时复用同一张透明度蒙版。可以修正轮廓、保留原尺寸或裁成一寸（295 × 413）、二寸（413 × 579）。小瑕疵只在手动涂抹后修补。连续换底和修瑕时先应用一个效果，再点「继续修图」。
-- 自由修图默认局部，可切换到全图。本地调光提供亮度和对比度。文字修图需要配置云端服务，直传用户原始要求。
-- 原片上限 40 MB、16,777,216 像素、长边 8192。按浏览器解码方向工作，导出 PNG，保留当前工作图尺寸（证件照指定裁剪除外）。不保留 EXIF、HDR 或原始色彩配置。局部修改只合成蒙版覆盖区域，透明度为零的区域保留工作图像素。全图云端修改可能改变整张图的细节。
-- 本地修补和识别在后台 Worker 运行。打开证件照先显示原底，可以直接裁剪、修瑕。选择新底色或点选目标时才并行加载识别组件。需要浏览器支持 WebAssembly SIMD、OffscreenCanvas 和 Worker 中的 WebGL。组件解压后约 12–18 MB，实际流量取决于压缩和缓存。替换 assets/vision 中的文件时需更新 sw.js 的 VISION_CACHE，普通应用升级复用缓存。
-- 换底识别时可以改尺寸、切换底色、取消或手动涂抹。15 秒超时后点底色重试，点「原底」可直接继续裁剪。目标识别超时会切到涂抹，可重新点选。
-- 只有确认云端操作后才提交图片。自动定位发送缩略图，局部处理发送选区附近的裁剪图和独立蒙版，较大范围可能包含整图。全图编辑发送整图的处理副本。本站不把图片或指令写入数据库或浏览器存储，第三方服务的处理和计费以服务商条款为准。
+- 去水印和消路人由千问视觉模型定位目标，再提交局部照片与黑白参考图，只回贴定位范围内的像素。定位失败或构图偏差过大时保留原图。框内可能包含背景，无法保证还原被遮挡的内容。
+- 证件照请求透明人像，用透明度与原照片合成。支持「红底一寸」「换成白底」等要求，同一轮换底复用轮廓。一寸 295×413、二寸 413×579，按中心裁切。
+- 自由修图为全图编辑。原片限制为 40 MB、16777216 像素、长边 8192。上传长边不超过 1536。本站不在数据库或浏览器存储中保存照片和指令，第三方处理和计费遵循服务商条款。
 
-### 云端设置
+在 Cloudflare Pages 服务端 Secret 设置 DASHSCOPE_API_KEY，使用同地域的 DASHSCOPE_BASE_URL（默认北京）。编辑模型 qwen-image-2.1-pro，定位模型 DASHSCOPE_VL_MODEL 默认 qwen3-vl-plus。旧 IMAGE_EDIT_PROVIDER 或 WATERMARK_PROVIDER 如果存在应为 dashscope。IMAGE_EDIT_ALLOWED_PHONES（兼容 WATERMARK_ALLOWED_PHONES）以逗号分隔，未设置时所有登录用户可调用。
 
-本地功能不需要模型密钥。可在 Cloudflare Pages 的服务端 Secret 中配置以下任一供应商，不要把密钥放入前端。没有配置时本地操作仍可用。
+POST /api/image/edit 提交任务，202 返回绑定账号的短期任务票据。客户端只重试查询。停止等待不会撤回服务商已接受的任务。前后端同步发布后刷新旧页面。
 
-| IMAGE_EDIT_PROVIDER | Secret | 可选变量 |
-| --- | --- | --- |
-| dashscope | DASHSCOPE_API_KEY | DASHSCOPE_MODEL（默认 qwen-image-2.0-pro）、DASHSCOPE_VL_MODEL（仅自动定位，默认 qwen3-vl-plus）、DASHSCOPE_BASE_URL |
-| gemini | GEMINI_API_KEY | GEMINI_MODEL（默认 gemini-2.5-flash-image）、GEMINI_BASE_URL |
-| openai | OPENAI_API_KEY | OPENAI_IMAGE_MODEL（默认 gpt-image-2） |
-
-未指定供应商时按上表顺序匹配已配置的密钥。显式指定时不会回退到其他供应商。IMAGE_EDIT_ALLOWED_PHONES 可用逗号分隔手机号以限制云端访问，默认所有已登录账号可调用。仍兼容 WATERMARK_PROVIDER 和 WATERMARK_ALLOWED_PHONES。美图未接入。
-
-GET /api/image/edit 查询账号可用能力，POST 同路径采用 multipart。操作为 detect、watermark、erase、custom，局部操作必须传 mask 和 provider，只有 custom 可显式传 scope=all。OpenAI 使用透明选区，另两种服务通过独立黑白参考图引导。应用自行检查结果宽高比，消除工具另检查非选区的亮度偏差。前后端需同步更新，旧版无选区的消除请求会被拒绝，PWA 刷新后重试。
-
-### 扩展与验收
-
-工具目录位于 scripts/utils/image-studio.js 的 STUDIO_TOOLS。复用 repair、portrait 或 custom 面板的工具可登记默认选区模式、图标和点选能力。交互与工具栏分别在 scripts/views/image-studio.js 和 studio-shell.js。新云端操作需同时更新 functions/api/image/edit.js 的校验与供应商处理。随版本发布本地模块，无需远程加载扩展脚本。新增本地资源时更新 sw.js。
-
-使用 Node 24 运行 node --test tests/*.test.mjs。浏览器验收使用 node tests/image-studio-browser.mjs，通过 WEEKDAY_PLAYWRIGHT_PATH 和 WEEKDAY_BROWSER_EXECUTABLE 指定 Playwright 与浏览器路径，设置 WEEKDAY_WEBKIT=1 可切换 WebKit。脚本运行真实本地处理和合成，模拟账号与云端响应，截图写到 output/playwright/studio 或 studio-webkit。
+Node 24 运行 node --test tests/*.test.mjs 和 node tests/image-studio-browser.mjs。后者模拟账号和云端，验证实际浏览器交互与合成。通过 WEEKDAY_PLAYWRIGHT_PATH 和 WEEKDAY_BROWSER_EXECUTABLE 指定路径，设置 WEEKDAY_WEBKIT=1 切换 WebKit。
 
 ## 主分支开发和发布
 

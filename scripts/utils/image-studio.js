@@ -1,44 +1,29 @@
-// The same drawing surface and exporter serve every tool. No remote plugin code.
 export const STUDIO_TOOLS = [
-  {
-    id: "watermark",
-    title: "去水印",
-    intro: "识别角标或涂抹水印，保留原图配文",
-    mode: "box",
-    panel: "repair",
-    detect: true,
-    icon: "spark",
-  },
-  {
-    id: "erase",
-    title: "消路人 / 杂物",
-    intro: "点选人物和物品，修补选中的区域",
-    mode: "point",
-    panel: "repair",
-    point: true,
-    icon: "eraser",
-  },
-  {
-    id: "idphoto",
-    title: "证件照",
-    intro: "本机抠图、换底色、调整尺寸与修瑕",
-    mode: "pen",
-    panel: "portrait",
-    icon: "portrait",
-  },
-  {
-    id: "custom",
-    title: "自由修图",
-    intro: "局部或全图调光，也可以用文字修图",
-    mode: "pen",
-    panel: "custom",
-    point: true,
-    icon: "sliders",
-  },
+  { id: "watermark", title: "去水印", prompt: "去掉水印，保留原有文字和光线" },
+  { id: "erase", title: "消路人", prompt: "消除背景里的路人，保留主角" },
+  { id: "idphoto", title: "证件照", prompt: "证件照换红底" },
+  { id: "custom", title: "自由修图", prompt: "" },
 ];
 
+const colors = { 红: "#d92b2b", 蓝: "#1698e8", 白: "#ffffff", 灰: "#b8bbbe", 绿: "#279674", 黑: "#141414" };
+export function intent(text, previousPortrait = false) {
+  const match =
+    text.match(/([红蓝白灰绿黑])色?(?:纯色)?(?:底|背[景板])/) ||
+    ((/(证件照|底色|背景|换底)/.test(text) || previousPortrait) && text.match(/([红蓝白灰绿黑])色?$/));
+  const size = /(?:一|1)寸/.test(text) ? "one" : /(?:二|两|2)寸/.test(text) ? "two" : "";
+  if (/水印|角标/.test(text) && !/保留水印|添加水印/.test(text)) return { tool: "watermark" };
+  if (/(去掉|清除|移除|抹掉|去除|消除|删掉|消掉|删除|擦掉|消路人|P掉|p掉)/.test(text)) return { tool: "erase" };
+  if (match || /证件照|换底/.test(text) || (size && previousPortrait))
+    return { tool: "idphoto", color: colors[match?.[1]], size };
+  return { tool: "custom" };
+}
+
+export function outputSize(w, h) {
+  if (Math.max(w / h, h / w) > 8) throw Error("照片过于狭长，请换一张比例在 1:8 到 8:1 之间的照片。");
+  const scale = Math.max(1, 768 / Math.sqrt(w * h));
+  return Math.round(w * scale) + "*" + Math.round(h * scale);
+}
 export const PHOTO_SIZES = { original: null, one: [295, 413], two: [413, 579] };
-export const BACKGROUNDS = { blue: "#1698e8", white: "#ffffff", red: "#d92b2b" };
 
 export function fitImageDimensions(w, h, maxEdge = 2048) {
   const ratio = Math.min(1, maxEdge / Math.max(w, h));
@@ -46,12 +31,12 @@ export function fitImageDimensions(w, h, maxEdge = 2048) {
 }
 
 // Cropping is explicit. Background changes alone never move the subject.
-export function portraitCrop(w, h, size, zoom, x, y) {
+export function portraitCrop(w, h, size) {
   const [tw, th] = PHOTO_SIZES[size] || [w, h];
-  const scale = Math.min(w / tw, h / th) / zoom;
+  const scale = Math.min(w / tw, h / th);
   const width = tw * scale,
     height = th * scale;
-  return [(w - width) * x, (h - height) * y, width, height, 0, 0, tw, th];
+  return [(w - width) / 2, (h - height) / 2, width, height, 0, 0, tw, th];
 }
 
 export function maskBounds(rgba, w, h) {
@@ -100,12 +85,6 @@ export function compositePatch(original, patch, mask) {
   return original;
 }
 
-export function adjustLight(data, brightness, contrast) {
-  const factor = 1 + contrast / 100;
-  for (let i = 0; i < data.length; i += 4)
-    for (let k = 0; k < 3; k++) data[i + k] = Math.round((data[i + k] - 128) * factor + 128 + brightness);
-}
-
 export function canvas2d(width, height) {
   const c = document.createElement("canvas");
   c.width = width;
@@ -117,7 +96,11 @@ export function canvas2d(width, height) {
 
 export function blobOf(canvas, format = "image/png") {
   return new Promise((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(Error("图片编码失败，请换较小的照片。"))), format, 0.95),
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(Error("图片编码失败，请换较小的照片。"))),
+      format,
+      0.95,
+    ),
   );
 }
 
@@ -126,48 +109,6 @@ export function release(...canvases) {
     if (canvas?.close) canvas.close();
     else if (canvas) canvas.width = canvas.height = 1;
   }
-}
-
-// Paint normalized strokes so zoom and device pixel ratio cannot move the selection.
-export function paintStroke(ctx, op) {
-  const { width: w, height: h } = ctx.canvas;
-  ctx.save();
-  ctx.globalCompositeOperation = op.kind === "subtract" ? "destination-out" : "source-over";
-  ctx.fillStyle = ctx.strokeStyle = "#ff704e";
-  const [x, y] = op.points?.[0] || [];
-  if (op.bitmap) ctx.drawImage(op.bitmap, 0, 0, w, h);
-  else if (op.kind === "box") {
-    const [right, bottom] = op.points.at(-1);
-    ctx.fillRect(x * w, y * h, (right - x) * w, (bottom - y) * h);
-  } else {
-    ctx.lineCap = ctx.lineJoin = "round";
-    ctx.lineWidth = op.radius * w;
-    ctx.beginPath();
-    ctx.moveTo(x * w, y * h);
-    for (const [a, b] of op.points) ctx.lineTo(a * w, b * h);
-    const [a, b] = op.points.at(-1);
-    ctx.lineTo(a * w + 0.01, b * h);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-// Draw the original foreground over a solid color. Corrections apply only to alpha.
-export function drawPortrait(ctx, source, matte, color, crop) {
-  ctx.save();
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  const [x, y, w, h] = crop;
-  ctx.drawImage(source, x, y, w, h, 0, 0, ctx.canvas.width, ctx.canvas.height);
-  if (color) {
-    ctx.globalCompositeOperation = "destination-in";
-    const sx = matte.width / source.width,
-      sy = matte.height / source.height;
-    ctx.drawImage(matte, x * sx, y * sy, w * sx, h * sy, 0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.globalCompositeOperation = "destination-over";
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  }
-  ctx.restore();
 }
 
 // Estimate a global lighting shift only from pixels the provider was meant
@@ -181,7 +122,7 @@ export function matchRepairLight(before, after, mask) {
     if (mask[i + 3] || before[i + 3] !== 255) continue;
     diffs.push(luma(after, i) - luma(before, i));
   }
-  if (diffs.length < 64) return;
+  if (diffs.length < 64) throw Error("缺少可对比的背景，已保留原图。");
   diffs.sort((a, b) => a - b);
   const delta = diffs[diffs.length >> 1];
   const changed = diffs.filter((d) => Math.abs(d - delta) > 38).length / diffs.length;
@@ -191,5 +132,58 @@ export function matchRepairLight(before, after, mask) {
   for (let i = 0; i < after.length; i += 4)
     if (mask[i + 3]) {
       for (let k = 0; k < 3; k++) after[i + k] -= delta;
+    }
+}
+
+// Use the extracted alpha only. Never use generated facial pixels for an ID photo.
+// At the border, estimate the old background from a nearby fully transparent sample.
+export function refineMatte(rgba, alpha, w, h) {
+  let empty = 0,
+    solid = 0;
+  for (let i = 3; i < alpha.length; i += 4) {
+    if (alpha[i] < 8) empty++;
+    if (alpha[i] > 245) solid++;
+  }
+  if (empty < w * h * 0.01 || solid < w * h * 0.04)
+    throw Error("没有得到清晰的透明人像，已保留原图。请使用主体清晰的正面照片。");
+  const reach = Math.max(2, Math.round(Math.max(w, h) / 320));
+  const offsets = [1, -1, w, -w, w + 1, w - 1, -w + 1, -w - 1];
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const a = alpha[i + 3] / 255;
+      if (!a) {
+        rgba[i + 3] = 0;
+        continue;
+      }
+      // Skip the interior. Avoid treating the canvas edge as transparent.
+      let bg = -1,
+        fg = -1;
+      for (const d of offsets) {
+        const edge = i + 4 * reach * d;
+        if (edge < 0 || edge >= rgba.length || Math.abs(((edge / 4) % w) - x) > reach) continue;
+        if (alpha[edge + 3] < 8) bg = edge;
+        else if (alpha[edge + 3] > 248) fg = edge;
+      }
+      if (bg >= 0 && fg >= 0) {
+        let dot = 0,
+          length = 0;
+        for (let c = 0; c < 3; c++) {
+          const v = rgba[bg + c] - rgba[fg + c];
+          dot += (rgba[i + c] - rgba[fg + c]) * v;
+          length += v * v;
+        }
+        // Remove only color consistent with spill from the previous backdrop.
+        const spill = length > 1800 ? Math.max(0, Math.min(1, dot / length)) : 0;
+        let residual = 0;
+        for (let c = 0; c < 3; c++)
+          residual += (rgba[i + c] - rgba[fg + c] - spill * (rgba[bg + c] - rgba[fg + c])) ** 2;
+        if (spill > 0.04 && residual < 1600) {
+          for (let c = 0; c < 3; c++) rgba[i + c] = rgba[fg + c];
+          rgba[i + 3] = Math.round(255 * Math.min(a, 1 - spill));
+          continue;
+        }
+      }
+      rgba[i + 3] = alpha[i + 3];
     }
 }
