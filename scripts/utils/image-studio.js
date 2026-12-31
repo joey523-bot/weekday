@@ -129,10 +129,8 @@ export function matchRepairLight(before, after, mask) {
   if (Math.abs(delta) > 50 || changed > 0.24)
     throw Error("云端结果的光线或构图变化过大，已保留原图，请尝试更具体的描述。");
   if (Math.abs(delta) < 2) return;
-  for (let i = 0; i < after.length; i += 4)
-    if (mask[i + 3]) {
-      for (let k = 0; k < 3; k++) after[i + k] -= delta;
-    }
+  // Correct the entire candidate before checking for changes beyond the initial box.
+  for (let i = 0; i < after.length; i += 4) for (let k = 0; k < 3; k++) after[i + k] -= delta;
 }
 
 // Use the extracted alpha only. Never use generated facial pixels for an ID photo.
@@ -144,7 +142,8 @@ export function refineMatte(rgba, alpha, w, h) {
     if (alpha[i] < 8) empty++;
     if (alpha[i] > 245) solid++;
   }
-  if (empty < w * h * 0.01 || solid < w * h * 0.04)
+  const recovered = !empty && solid === w * h && whiteMatte(rgba, alpha, w, h);
+  if (!recovered && (empty < w * h * 0.01 || solid < w * h * 0.04))
     throw Error("没有得到清晰的透明人像，已保留原图。请使用主体清晰的正面照片。");
   const reach = Math.max(2, Math.round(Math.max(w, h) / 320));
   const offsets = [1, -1, w, -w, w + 1, w - 1, -w + 1, -w - 1];
@@ -186,4 +185,101 @@ export function refineMatte(rgba, alpha, w, h) {
       }
       rgba[i + 3] = alpha[i + 3];
     }
+}
+
+// Some extractions have a nearly uniform white backing instead of transparency.
+// Protect the face and clothing by following light pixels from the canvas border.
+function whiteMatte(original, layer, w, h) {
+  const distance = (i) => 255 - Math.min(layer[i], layer[i + 1], layer[i + 2]);
+  const area = w * h;
+  let flat = 0,
+    changed = 0,
+    matching = 0;
+  for (let i = 0; i < layer.length; i += 4) {
+    const d = Math.max(
+      Math.abs(original[i] - layer[i]),
+      Math.abs(original[i + 1] - layer[i + 1]),
+      Math.abs(original[i + 2] - layer[i + 2]),
+    );
+    if (distance(i) < 12) {
+      flat++;
+      if (d > 40) changed++;
+    } else if (distance(i) > 55 && d < 32) matching++;
+  }
+  if (flat < area * 0.05 || changed < area * 0.04 || matching < area * 0.08) return false;
+  const queue = new Int32Array(area);
+  let head = 0,
+    tail = 0;
+  function visit(p) {
+    const i = p * 4;
+    if (layer[i + 3] !== 255) return;
+    const d = distance(i);
+    const source = 255 - Math.min(original[i], original[i + 1], original[i + 2]);
+    // A light shirt can touch the backdrop. Retain highlights shared with the input.
+    const nearShoulders = p >= area * 0.5;
+    if (d > 100 || (nearShoulders && source - d < 35) || (d > 14 && source - d < 25)) return;
+    const covered = Math.max(0, d - 7) / Math.max(15, Math.min(118, source - 7));
+    layer[i + 3] = Math.min(254, Math.round(255 * covered));
+    queue[tail++] = p;
+  }
+  for (let i = 3; i < layer.length; i += 4) layer[i] = 255;
+  for (let x = 0; x < w; x++) {
+    visit(x);
+    visit(area - w + x);
+  }
+  for (let y = 0; y < h; y++) {
+    visit(y * w);
+    visit(y * w + w - 1);
+  }
+  while (head < tail) {
+    const p = queue[head++];
+    if (p >= w) visit(p - w);
+    if (p < area - w) visit(p + w);
+    if (p % w) visit(p - 1);
+    if ((p + 1) % w) visit(p + 1);
+  }
+  if (tail < area * 0.04 || tail > area * 0.94) return false;
+  // Background can also be visible between two strands of hair.
+  for (let i = 0; i < layer.length; i += 4) {
+    if (distance(i) < 22 && Math.min(original[i], original[i + 1], original[i + 2]) < 150) layer[i + 3] = 0;
+  }
+  return true;
+}
+
+// Extend a clipped detection only along nearby tiles with a substantial visible change.
+// The image model can remove the last letters of a word even when the box misses them.
+export function completeRepairMask(before, after, selection, w, h, boxes, tool) {
+  const step = Math.max(4, Math.round(Math.max(w, h) / 100));
+  for (const [x, y, right, bottom] of boxes) {
+    const padX = Math.min(w * 0.13, (right - x) * 0.5);
+    const padY = Math.min(h * 0.08, (bottom - y) * 0.25);
+    const left = Math.max(0, Math.floor(x - padX)),
+      top = Math.max(0, Math.floor(y - padY));
+    const endX = Math.min(w, Math.ceil(right + padX)),
+      endY = Math.min(h, Math.ceil(bottom + padY));
+    for (let v = top; v < endY; v += step)
+      for (let u = left; u < endX; u += step) {
+        const ex = Math.min(u + step, endX),
+          ey = Math.min(v + step, endY);
+        let pixels = 0;
+        for (let py = v; py < ey; py++)
+          for (let px = u; px < ex; px++) {
+            const i = 4 * (py * w + px);
+            if (
+              Math.abs(before[i] - after[i]) +
+                Math.abs(before[i + 1] - after[i + 1]) +
+                Math.abs(before[i + 2] - after[i + 2]) >
+              (tool === "watermark" ? 205 : 115)
+            )
+              pixels++;
+          }
+        if (pixels < (ex - u) * (ey - v) * 0.13) continue;
+        for (let py = Math.max(0, v - step); py < Math.min(h, ey + step); py++)
+          for (let px = Math.max(0, u - step); px < Math.min(w, ex + step); px++) {
+            const i = 4 * (py * w + px) + 3;
+            const weight = 1 - Math.max(0, u - px, px - ex, v - py, py - ey) / step;
+            selection[i] = Math.max(selection[i], Math.round(255 * weight));
+          }
+      }
+  }
 }

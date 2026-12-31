@@ -37,6 +37,7 @@ test("studio tool catalog and fitImageDimensions behave correctly", () => {
 });
 
 import {
+  completeRepairMask,
   compositePatch,
   checkAspect,
   portraitCrop,
@@ -238,4 +239,50 @@ test("synchronous Qwen returns the downloaded result once and reports quota deta
   const msg = await err.text();
   assert.match(msg, /AllocationQuota/);
   assert.doesNotMatch(msg, /confidential/);
+});
+
+test("white-backed extraction keeps the original face and a white shirt touching the background", () => {
+  const w = 64,
+    h = 64;
+  const input = new Uint8ClampedArray(w * h * 4),
+    layer = input.slice();
+  const index = (x, y) => 4 * (w * y + x);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const person = x >= 16 && x < 48 && y >= 10;
+      const shirt = y > 40;
+      const i = index(x, y);
+      input.set(person ? (shirt ? [249, 249, 249, 255] : [150, 104, 91, 255]) : [12, 107, 180, 255], i);
+      layer.set(person && !shirt ? [160, 97, 92, 255] : [255, 255, 255, 255], i);
+    }
+  const original = input.slice();
+  refineMatte(input, layer, w, h);
+  assert.equal(input[index(4, 20) + 3], 0);
+  for (const i of [index(32, 24), index(32, 63)]) {
+    assert.deepEqual(input.slice(i, i + 4), original.slice(i, i + 4));
+  }
+  assert.throws(() => refineMatte(original, original.slice(), w, h), /透明/);
+});
+
+test("repair includes nearby missed detail, leaves distant changes and slight variations alone", () => {
+  const w = 100,
+    h = 100;
+  const before = new Uint8ClampedArray(w * h * 4),
+    after = before.slice(),
+    mask = before.slice();
+  const index = (x, y) => 4 * (w * y + x);
+  for (let y = 40; y < 50; y++)
+    for (let x = 45; x < 50; x++) {
+      for (const [dx, value] of [
+        [0, 220],
+        [35, 255],
+        [-32, 9],
+      ]) {
+        after.fill(value, index(x + dx, y), index(x + dx, y) + 3);
+      }
+    }
+  completeRepairMask(before, after, mask, w, h, [[20, 40, 45, 60]], "watermark");
+  assert.equal(mask[index(47, 44) + 3], 255);
+  assert.equal(mask[index(82, 44) + 3], 0);
+  assert.equal(mask[index(15, 44) + 3], 0);
 });

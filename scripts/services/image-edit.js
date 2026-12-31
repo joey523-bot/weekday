@@ -1,5 +1,6 @@
 import {
   matchRepairLight,
+  completeRepairMask,
   blobOf,
   canvas2d,
   checkAspect,
@@ -170,6 +171,7 @@ async function locate(source, target, instruction, signal, status) {
     thumb.fillRect(0, 0, w, h);
     return {
       mask: thumb.canvas,
+      boxes,
       region: repairRegion(bounds, source.width, source.height, source.width / w, source.height / h),
     };
   } catch (e) {
@@ -180,10 +182,10 @@ async function locate(source, target, instruction, signal, status) {
 
 export async function editImage(source, tool, instruction, signal, status) {
   const { width: w, height: h } = source;
-  let patch, guide, bitmap, mask, result, band;
+  let patch, guide, bitmap, mask, result, band, boxes;
   try {
     let region = { x: 0, y: 0, width: w, height: h };
-    if (tool !== "custom") ({ mask, region } = await locate(source, tool, instruction, signal, status));
+    if (tool !== "custom") ({ mask, region, boxes } = await locate(source, tool, instruction, signal, status));
     const { x, y, width: rw, height: rh } = region;
     const { width, height } = fitImageDimensions(rw, rh, 1536);
     patch = canvas2d(width, height);
@@ -205,9 +207,15 @@ export async function editImage(source, tool, instruction, signal, status) {
       return result.canvas;
     }
     const after = patch.getImageData(0, 0, width, height);
-    const selection = guide.getImageData(0, 0, width, height).data;
+    const matte = guide.getImageData(0, 0, width, height);
+    const selection = matte.data;
     for (let i = 0; i < selection.length; i += 4) selection[i + 3] = selection[i];
     matchRepairLight(before.data, after.data, selection);
+    const localBoxes = boxes.map((box) =>
+      box.map((v, i) => (i % 2 ? (((v * h) / 1000 - y) * height) / rh : (((v * w) / 1000 - x) * width) / rw)),
+    );
+    completeRepairMask(before.data, after.data, selection, width, height, localBoxes, tool);
+    guide.putImageData(matte, 0, 0);
     patch.putImageData(after, 0, 0);
     result.drawImage(source, 0, 0);
     band = canvas2d(rw, Math.min(256, rh));
@@ -217,7 +225,7 @@ export async function editImage(source, tool, instruction, signal, status) {
       band.drawImage(patch.canvas, 0, -row, rw, rh);
       const change = band.getImageData(0, 0, rw, rows);
       band.clearRect(0, 0, rw, rows);
-      band.drawImage(mask, -x, -y - row, w, h);
+      band.drawImage(guide.canvas, 0, -row, rw, rh);
       const original = result.getImageData(x, y + row, rw, rows);
       compositePatch(original.data, change.data, band.getImageData(0, 0, rw, rows).data);
       result.putImageData(original, x, y + row);
