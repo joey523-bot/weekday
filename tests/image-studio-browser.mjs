@@ -70,7 +70,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     };
-    if (req.method === "GET") return json({ allowed: true, configured: true });
+    if (req.method === "GET") return json({ configured: true });
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const form = await new Request(origin + path, {
@@ -134,30 +134,42 @@ try {
     executablePath: process.env.WEEKDAY_BROWSER_EXECUTABLE,
     headless: true,
   });
-  page = await browser.newPage({
-    viewport: { width: 390, height: 844 },
-    hasTouch: true,
-    serviceWorkers: "block",
-    timezoneId: "Asia/Shanghai",
-  });
-  page.setDefaultTimeout(8500);
-
-  page.on("pageerror", (e) => {
-    errors.push(e.message);
-    console.error(e);
-  });
-  await page.route("http*://**/*", async (route) => {
-    const req = route.request(),
-      u = new URL(req.url()),
-      path = u.pathname;
-    if (u.origin !== origin) return route.abort();
-    if (!path.startsWith("/api/")) return route.continue();
-    if (path === "/api/auth/session")
-      return route.fulfill({ json: { user: { id: "fixture", phone: "10000000000" } } });
-    if (path === "/api/account/sync") return route.fulfill({ json: { snapshot: DEFAULT_STATE, revision: 1 } });
-    if (path === "/api/image/edit") return route.continue();
-    return route.fulfill({ status: 503, json: {} });
-  });
+  async function newPage(guestAccountCalls) {
+    const instance = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      serviceWorkers: "block",
+      timezoneId: "Asia/Shanghai",
+    });
+    instance.setDefaultTimeout(8500);
+    instance.on("pageerror", (e) => {
+      errors.push(e.message);
+      console.error(e);
+    });
+    await instance.route("http*://**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname;
+      if (url.origin !== origin) return route.abort();
+      if (!path.startsWith("/api/") || path === "/api/image/edit") return route.continue();
+      if (guestAccountCalls && /^\/api\/(auth|account)\//.test(path)) {
+        guestAccountCalls.push(request.method() + " " + path);
+        return route.fulfill({ status: 401, json: { error: "请先登录" } });
+      }
+      if (path === "/api/auth/session")
+        return route.fulfill({ json: { user: { id: "fixture", phone: "10000000000" } } });
+      if (path === "/api/account/sync") return route.fulfill({ json: { snapshot: DEFAULT_STATE, revision: 1 } });
+      return route.fulfill({ status: 503, json: {} });
+    });
+    await instance.addInitScript(() => {
+      Object.defineProperty(navigator, "canShare", { value: () => !!window.testShare });
+      Object.defineProperty(navigator, "share", { value: async ({ files }) => {
+        window.sharedPhoto = { name: files[0].name, size: files[0].size, type: files[0].type };
+      } });
+    });
+    return instance;
+  }
+  page = await newPage();
   const q = (selector) => page.locator("#imageStudioDialog " + selector);
   const action = (id) => q('[data-act="' + id + '"]');
   const tool = (id) => q('[data-tool="' + id + '"]');
@@ -166,7 +178,7 @@ try {
   const submit = q("form button[type=submit]");
   const shot = (name) => page.screenshot({ path: dir + "/" + name + ".png", animations: "disabled" });
   const pixel = (x, y) =>
-    photo.evaluate((c, [x, y]) => [...c.getContext("2d").getImageData(x, y, 1, 1).data], [x, y]);
+    q("canvas.st-photo").evaluate((c, [x, y]) => [...c.getContext("2d").getImageData(x, y, 1, 1).data], [x, y]);
   async function paintAt(px, py, span = 0) {
     await q(".st-viewport").evaluate((viewport, [x, y]) => {
       viewport.scrollLeft = viewport.scrollWidth * x / 640 - viewport.clientWidth / 2;
@@ -211,19 +223,13 @@ try {
     await page.locator("[data-open-dialog=imageStudioDialog]").click();
     await action("open").waitFor();
   }
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "canShare", { value: () => !!window.testShare });
-    Object.defineProperty(navigator, "share", { value: async ({ files }) => {
-      window.sharedPhoto = { name: files[0].name, size: files[0].size, type: files[0].type };
-    } });
-  });
   await page.goto(origin);
   await openStudio();
   const fixture = await page.evaluate(makePicture, { w: 640, h: 800 });
   const sample = { name: "sample.png", mimeType: "image/png", buffer: Buffer.from(fixture, "base64") };
   const pick = async () => {
     await q("input[type=file]").setInputFiles(sample);
-    await photo.waitFor();
+    await q("canvas.st-photo").waitFor();
   };
   await pick();
   assert.equal(calls.length, 0);
@@ -356,8 +362,53 @@ try {
     await shot(width === 1440 ? "desktop" : "layout-" + width);
     assert.ok(await q(".st-panel").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   }
+  console.log("PASS signed-in studio UI with simulated cloud responses", calls.map(({ tool }) => tool));
+
+  await page.close();
+  const guestAccountCalls = [];
+  const guestStart = calls.length;
+  const guestPollStart = polls.length;
+  page = await newPage(guestAccountCalls);
+  const anonymous = page.waitForResponse(origin + "/api/auth/session");
+  await page.goto(origin);
+  assert.equal((await anonymous).status(), 401);
+  const auth = page.locator(".auth-screen");
+  await auth.waitFor();
+  const entry = auth.locator("[data-open-dialog=imageStudioDialog]");
+  const readiness = page.waitForResponse(response =>
+    response.url() === origin + "/api/image/edit" && response.request().method() === "GET");
+  await entry.tap();
+  await action("open").waitFor();
+  assert.deepEqual(await (await readiness).json(), { configured: true });
+  assert.ok(await q("[role=alert]").isHidden());
+  await shot("guest");
+  await pick();
+  await tool("idphoto").tap();
+  await q("[data-color=red]").tap();
+  await q("form button[type=submit]").tap();
+  await action("save").waitFor();
+  assert.equal(calls.length, guestStart + 1);
+  assert.equal(calls.at(-1).tool, "idphoto");
+  assert.deepEqual(await pixel(15, 15), [217, 43, 43, 255]);
+  assert.deepEqual(await pixel(320, 360), face);
+  await action("restore").tap();
+  await tool("watermark").tap();
+  await q("form button[type=submit]").tap();
+  await action("save").waitFor();
+  assert.equal(calls.length, guestStart + 2);
+  assert.equal(calls.at(-1).tool, "watermark");
+  assert.equal(polls.length, guestPollStart + 2);
+  assert.equal(polls.at(-1), polls.at(-2));
+  assert.deepEqual(await pixel(320, 360), face);
+  const guestDownload = await downloadPixels([[38, 67], [320, 360]], [640, 800]);
+  assert.deepEqual(guestDownload, [[40, 70, 90, 255], face]);
+  await q("[data-close-dialog]").tap();
+  await auth.waitFor();
+  assert.ok(await auth.locator("#accountStartForm").isVisible());
+  assert.ok(await entry.isVisible());
+  assert.deepEqual(guestAccountCalls, ["GET /api/auth/session"]);
   assert.deepEqual(errors, []);
-  console.log("PASS studio UI with simulated cloud responses", calls.map(({ tool }) => tool));
+  console.log("PASS anonymous entry, portrait editing, async watermark cleanup and download without account actions");
 } finally {
   await browser?.close();
   server.close();

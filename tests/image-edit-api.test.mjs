@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import { onRequestGet, onRequestPost } from "../functions/api/image/edit.js";
 
@@ -7,7 +8,6 @@ const origin = "https://test.local";
 const key = "test-only-key";
 const base = "https://dashscope.aliyuncs.com";
 const resultUrl = "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/output.png?signature=private";
-const user = { user_id: "first", username: "13800000001" };
 
 function png(width = 640, height = 800, selection = false) {
   function chunk(name, bytes) {
@@ -44,23 +44,17 @@ const image = new File([sample], "photo.png", { type: "image/png" });
 const selection = png(640, 800, true);
 const mask = new File([selection], "mask.png", { type: "image/png" });
 
-function context(fields, { env, account = user, source = origin, loggedIn = true } = {}) {
+function context(fields, { env, source } = {}) {
   const headers = {};
-  if (loggedIn) headers.Cookie = "yoyuan_session=" + "a".repeat(43);
+  if (source !== undefined) headers.Origin = source;
   let body;
   if (fields) {
-    headers.Origin = source;
     body = new FormData();
     for (const [name, value] of Object.entries(fields)) body.append(name, value);
   }
   return {
     request: new Request(origin + "/api/image/edit", { headers, body, method: body ? "POST" : "GET" }),
-    env: {
-      DASHSCOPE_API_KEY: key,
-      IMAGE_EDIT_ALLOWED_PHONES: user.username,
-      DB: { prepare: () => ({ bind: () => ({ first: async () => account }) }) },
-      ...env
-    }
+    env: { DASHSCOPE_API_KEY: key, ...env }
   };
 }
 
@@ -79,22 +73,20 @@ function qwenResult(url = resultUrl) {
   return Response.json({ output: { choices: [{ message: { content: [{ image: url }] } }] } });
 }
 
-test("only authenticated same-origin users with access to a configured Beijing service can submit", async t => {
+test("the public API reports availability and blocks incorrect origins or an unconfigured service", async t => {
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"));
   const fields = { image, tool: "idphoto" };
-  const denied = { env: { IMAGE_EDIT_ALLOWED_PHONES: "", WATERMARK_ALLOWED_PHONES: "13800000002" } };
+  const legacy = { env: { IMAGE_EDIT_ALLOWED_PHONES: "", WATERMARK_ALLOWED_PHONES: "13800000002" } };
   const unconfigured = { env: { DASHSCOPE_API_KEY: "" } };
-  assert.deepEqual(await (await onRequestGet(context())).json(), { allowed: true, configured: true });
-  assert.deepEqual(await (await onRequestGet(context(null, denied))).json(), { allowed: false, configured: false });
-  assert.deepEqual(await (await onRequestGet(context(null, { env: { IMAGE_EDIT_ALLOWED_PHONES: "" } }))).json(),
-    { allowed: false, configured: false });
-  assert.deepEqual(await (await onRequestGet(context(null, { env: {
-    IMAGE_EDIT_ALLOWED_PHONES: "", WATERMARK_ALLOWED_PHONES: user.username
-  } }))).json(), { allowed: true, configured: true });
-  assert.deepEqual(await (await onRequestGet(context(null, unconfigured))).json(), { allowed: true, configured: false });
-  assert.equal((await post(fields, { loggedIn: false })).status, 401);
+  for (const options of [undefined, legacy, { source: origin }]) {
+    const response = await onRequestGet(context(null, options));
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await response.json(), { configured: true });
+  }
+  assert.deepEqual(await (await onRequestGet(context(null, unconfigured))).json(), { configured: false });
+  assert.equal((await onRequestGet(context(null, { source: "https://other.local" }))).status, 403);
   assert.equal((await post(fields, { source: "https://other.local" })).status, 403);
-  assert.equal((await post(fields, denied)).status, 403);
+  assert.equal((await post(fields, { source: "null" })).status, 403);
   assert.equal((await post(fields, unconfigured)).status, 503);
   assert.equal((await post(fields, { env: { DASHSCOPE_BASE_URL: "https://dashscope.aliyuncs.com.invalid" } })).status, 503);
   assert.equal(fetch.mock.callCount(), 0);
@@ -115,7 +107,8 @@ test("Qwen uses mutually exclusive transparent extraction and consistent editing
     return qwenResult();
   });
   for (const tool of ["idphoto", "erase", "custom"]) {
-    const response = await post({ tool, image, size: "640*800", instruction: "左侧的路人" });
+    const options = tool === "idphoto" ? { source: origin } : undefined;
+    const response = await post({ tool, image, size: "640*800", instruction: "左侧的路人" }, options);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Content-Type"), "image/png");
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), sample);
@@ -130,9 +123,9 @@ test("Qwen uses mutually exclusive transparent extraction and consistent editing
   assert.equal(fetch.mock.callCount(), 6);
 });
 
-test("Wan receives real mask fields or the dedicated watermark function and only polls the authenticated user's task", async t => {
+test("Wan receives mask fields or the dedicated watermark function and polls using a valid public ticket", async t => {
   const endpoint = "https://workspace-1.cn-beijing.maas.aliyuncs.com";
-  const options = { env: { DASHSCOPE_BASE_URL: endpoint + "/", IMAGE_EDIT_ALLOWED_PHONES: user.username } };
+  const options = { env: { DASHSCOPE_BASE_URL: endpoint + "/" } };
   const requests = [];
   let polled = false;
   const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -156,7 +149,7 @@ test("Wan receives real mask fields or the dedicated watermark function and only
     { tool: "erase", image, mask, instruction: "一片连贯的沙滩" },
     { tool: "watermark", image, mask }
   ]) {
-    const response = await post(fields, options);
+    const response = await post(fields, { ...options, source: origin });
     assert.equal(response.status, 202);
     ({ task } = await response.json());
     const { model, input } = requests.at(-1);
@@ -168,9 +161,12 @@ test("Wan receives real mask fields or the dedicated watermark function and only
     if (!fields.mask) assert.match(input.prompt, /保留原有文字和字幕/);
   }
   assert.equal((await post({ task, image }, options)).status, 400);
-  assert.equal((await post({ task }, { account: { ...user, user_id: "other" } })).status, 403);
   assert.equal((await post({ task: task.replace("wan-job", "other") }, options)).status, 403);
   assert.equal((await post({ task: task + ".x" }, options)).status, 403);
+  const [id, expires] = task.split(".");
+  const oldSignature = createHmac("sha256", key)
+    .update(JSON.stringify(["image-edit", "old-user", id, Number(expires)])).digest("base64");
+  assert.equal((await post({ task: [id, expires, oldSignature].join(".") }, options)).status, 403);
   assert.equal(fetch.mock.callCount(), 3);
   const pending = await post({ task }, options);
   assert.equal(pending.status, 202);
@@ -180,7 +176,7 @@ test("Wan receives real mask fields or the dedicated watermark function and only
   assert.equal(ready.headers.get("Content-Type"), "image/png");
   assert.deepEqual(Buffer.from(await ready.arrayBuffer()), sample);
   assert.equal(requests.length, 3);
-  t.mock.method(Date, "now", () => Number(task.split(".")[1]));
+  t.mock.method(Date, "now", () => Number(expires));
   assert.equal((await post({ task }, options)).status, 403);
 });
 

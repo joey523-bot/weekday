@@ -1,6 +1,4 @@
-import { requireSession } from "../../_utils/auth.js";
 import { json } from "../../_utils/http.js";
-import { sameOrigin } from "../../_utils/recovery.js";
 
 const MB = 1024 * 1024;
 const imageLimit = 10 * MB;
@@ -23,16 +21,12 @@ function provider(env) {
 
 async function handle(context, submit) {
   const { request, env } = context;
-  if ((submit || request.headers.has("Origin")) && !sameOrigin(context)) return error("请求来源无效。", 403);
-  const auth = await requireSession(context);
-  if (auth.response) return auth.response;
-  const list = (env.IMAGE_EDIT_ALLOWED_PHONES || env.WATERMARK_ALLOWED_PHONES || "").trim();
-  const allowed = list.split(/[,\s]+/).some(phone => /^1\d{10}$/.test(phone) && phone === auth.session.phone);
-  const service = allowed ? provider(env) : null;
-  if (!submit) return json({ allowed, configured: !!service });
-  if (!allowed) return error("该账号没有云端修图权限。", 403);
+  const origin = request.headers.get("Origin");
+  if (origin !== null && origin !== new URL(request.url).origin) return error("请求来源无效。", 403);
+  const service = provider(env);
+  if (!submit) return json({ configured: !!service });
   if (!service) return error("暂未配置云端修图，请检查百炼密钥和地域。", 503);
-  return edit(request, service, auth.session.user_id);
+  return edit(request, service);
 }
 
 async function respond(context, submit) {
@@ -112,7 +106,7 @@ function dataUrl(bytes, type) {
   return "data:" + type + ";base64," + encoded;
 }
 
-async function edit(request, service, user) {
+async function edit(request, service) {
   const type = request.headers.get("Content-Type");
   if (!request.body || !/^multipart\/form-data;/i.test(type)) return error("请使用图片表单提交。");
   const body = boundedBody(request, 2 * imageLimit + 64 * 1024);
@@ -123,7 +117,7 @@ async function edit(request, service, user) {
   if (!form) return error("图片表单无效，请重新选择。");
   if (form.has("task")) {
     if ([...form.keys()].length !== 1) return error("查询任务时只需提交任务票据。");
-    return poll(service, user, form.get("task"));
+    return poll(service, form.get("task"));
   }
   const fields = ["tool", "image", "mask", "instruction", "size"];
   if ([...form.keys()].some(name => !fields.includes(name) || form.getAll(name).length > 1)) {
@@ -161,7 +155,7 @@ async function edit(request, service, user) {
   }
   const source = dataUrl(bytes, image.type);
   const text = instruction.trim();
-  if (wan) return submitWan(service, user, source, selection, text);
+  if (wan) return submitWan(service, source, selection, text);
   return submitQwen(service, source, tool, text, size);
 }
 
@@ -187,7 +181,7 @@ async function submitQwen(service, image, tool, instruction, size) {
   return resultImage(url);
 }
 
-async function submitWan(service, user, image, mask, instruction) {
+async function submitWan(service, image, mask, instruction) {
   const input = { base_image_url: image };
   if (mask) {
     input.function = "description_edit_with_mask";
@@ -204,26 +198,26 @@ async function submitWan(service, user, image, mask, instruction) {
     return error("百炼未返回有效任务编号，请检查模型权限。", 502);
   }
   const expires = Date.now() + 15 * 60 * 1000;
-  const { key, content } = await taskSignature(service, user, output.task_id, expires);
+  const { key, content } = await taskSignature(service, output.task_id, expires);
   const signature = await crypto.subtle.sign("HMAC", key, content);
   const task = [output.task_id, expires, btoa(String.fromCharCode(...new Uint8Array(signature)))].join(".");
   return json({ task }, { status: 202 });
 }
 
-// Sign only the short-lived task identifier. No photo or task is stored in D1.
-async function taskSignature(service, user, id, expires) {
+// The signed ticket is required to retrieve the result and expires after 15 minutes.
+async function taskSignature(service, id, expires) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(service.key),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
-  return { key, content: encoder.encode(JSON.stringify(["image-edit", user, id, Number(expires)])) };
+  return { key, content: encoder.encode(JSON.stringify(["image-edit/public", id, Number(expires)])) };
 }
 
-async function poll(service, user, task) {
+async function poll(service, task) {
   const invalid = () => error("任务无效或已过期。", 403);
   if (typeof task !== "string" || task.length > 200) return invalid();
   const [id, expires, signature, extra] = task.split(".");
   if (!taskIdPattern.test(id) || !/^\d{13}$/.test(expires) || Date.now() >= Number(expires) ||
       !/^[A-Za-z0-9+/]{43}=$/.test(signature) || extra !== undefined) return invalid();
-  const { key, content } = await taskSignature(service, user, id, expires);
+  const { key, content } = await taskSignature(service, id, expires);
   const bytes = Uint8Array.from(atob(signature), char => char.charCodeAt(0));
   if (!await crypto.subtle.verify("HMAC", key, bytes, content)) return invalid();
   const output = await call(service, "/api/v1/tasks/" + id);

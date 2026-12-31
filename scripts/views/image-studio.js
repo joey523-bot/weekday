@@ -119,7 +119,8 @@ function createWorkspace(dialog, onChange) {
     viewport.scrollLeft = x * surface.clientWidth - viewport.clientWidth / 2;
     viewport.scrollTop = y * surface.clientHeight - viewport.clientHeight / 2;
   }
-  new ResizeObserver(layout).observe(viewport);
+  const observer = new ResizeObserver(layout);
+  observer.observe(viewport);
 
   function show(image) {
     const { width, height } = fitImageDimensions(image.width, image.height, 2560);
@@ -240,6 +241,7 @@ function createWorkspace(dialog, onChange) {
 
   return {
     show, clear, setMode,
+    disconnect() { observer.disconnect(); },
     get zoom() { return zoom; },
     setZoom(value) {
       zoom = Math.max(1, Math.min(8, value));
@@ -274,14 +276,18 @@ function createWorkspace(dialog, onChange) {
 }
 
 export function setupImageStudio(root) {
-  const appearance = root.querySelector('[data-open-dialog="settingsAppearance"]');
-  if (!appearance) return;
-  const entry = document.createElement("button");
-  entry.type = "button";
-  entry.className = "settings-entry";
-  entry.dataset.openDialog = "imageStudioDialog";
-  entry.innerHTML = '<span>图片处理<small>证件照、消路人、去水印与自由修图</small></span><span aria-hidden="true">›</span>';
-  appearance.before(entry);
+  let entry = root.querySelector('[data-open-dialog="imageStudioDialog"]');
+  if (!entry) {
+    const appearance = root.querySelector('[data-open-dialog="settingsAppearance"]');
+    if (!appearance) return;
+    entry = document.createElement("button");
+    entry.type = "button";
+    entry.className = "settings-entry";
+    entry.dataset.openDialog = "imageStudioDialog";
+    entry.setAttribute("aria-haspopup", "dialog");
+    entry.innerHTML = '<span>图片处理<small>证件照、消路人、去水印与自由修图</small></span><span aria-hidden="true">›</span>';
+    appearance.before(entry);
+  }
   const dialog = document.createElement("dialog");
   dialog.id = "imageStudioDialog";
   dialog.className = "studio-dialog";
@@ -411,30 +417,36 @@ export function setupImageStudio(root) {
     render();
   }
 
+  const lifecycle = new AbortController();
+  const events = { signal: lifecycle.signal };
   dialog.addEventListener("close", () => {
     if (!dialog.open) wipeMemory();
-  });
-  window.addEventListener("pagehide", wipeMemory);
+  }, events);
+  window.addEventListener("pagehide", wipeMemory, events);
   dialog.addEventListener("cancel", (event) => {
     if (job) {
       event.preventDefault();
       btn("stop").click();
     }
-  });
+  }, events);
+  q("[data-close-dialog]").addEventListener("click", () => dialog.close(), events);
   entry.addEventListener("click", async () => {
+    if (dialog.open) return;
+    dialog.showModal();
     const id = load;
     try {
-      const response = await fetch("/api/image/edit", { cache: "no-store" });
-      const info = await response.json();
+      const response = await fetch("/api/image/edit", { cache: "no-store", signal: lifecycle.signal });
       if (load !== id || !dialog.open || job) return;
-      if (response.status === 401) message("登录已过期，请重新登录。");
-      else if (!response.ok) message("修图服务暂时不可用。");
-      else if (info.allowed === false) message("当前账号暂未开放图片处理。");
-      else if (info.configured === false) message("图片处理服务尚未配置。");
+      if (!response.ok) message("修图服务暂时不可用。");
+      else {
+        const info = await response.json();
+        if (info.configured === false && load === id && dialog.open && !job)
+          message("图片处理服务尚未配置。");
+      }
     } catch {
       if (load === id && dialog.open && !job) message("暂时无法连接修图服务，请检查网络。");
     }
-  });
+  }, events);
 
   file.onchange = async () => {
     const input = file.files[0];
@@ -644,5 +656,13 @@ export function setupImageStudio(root) {
     render();
   };
   render();
-  return { wipeMemory };
+  return {
+    destroy() {
+      lifecycle.abort();
+      dialog.close();
+      wipeMemory();
+      workspace.disconnect();
+      dialog.remove();
+    },
+  };
 }

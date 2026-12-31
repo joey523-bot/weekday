@@ -5,6 +5,7 @@ import { setupClockout } from "./views/clockout.js";
 import { setupImageStudio } from "./views/image-studio.js";
 import { updateClockout } from "./state.js";
 let clockoutUI;
+let imageStudioUI;
 import { bindRepeatSettings, repeatStatusLabel, displayReminder, nextReminderLabel, isRepeatInactive, hasMultipleTimes } from "./views/repeat.js";
 import { repeatSummary, beijingDate } from "./utils/repeat.js";
 import { setupLifestyle, renderLifestyle } from "./views/lifestyle.js";
@@ -124,6 +125,7 @@ async function boot() {
     applyTheme(DEFAULT_THEME);
     root.innerHTML = createAuthShell();
     setupRecovery(root);
+    imageStudioUI = setupImageStudio(root);
     bindAuthEvents(root);
     return;
   }
@@ -140,12 +142,13 @@ async function startApplication(root) {
   suggestionHistory = [];
   suggestionUI = null;
   applyTheme(getState().preferences.theme);
+  imageStudioUI?.destroy();
   root.innerHTML = createShell();
   setupRecovery(root);
   setupLifestyle(root);
   setupPushMonitor(root);
   clockoutUI=setupClockout(root,{getState,save:updateClockout,sync:flushAccountSync});
-  setupImageStudio(root);
+  imageStudioUI = setupImageStudio(root);
 
   const refs = createRefs(document);
   const state = getState();

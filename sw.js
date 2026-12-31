@@ -1,10 +1,10 @@
-const APP_VERSION = "20261231.studio.5";
+const APP_VERSION = "20261231.studio.6";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./styles/main.css?v=20261231.studio.5",
+  "./styles/main.css?v=20261231.studio.6",
   "./styles/desktop.css",
   "./styles/image-studio.css",
   "./scripts/views/desktop.js",
@@ -27,7 +27,7 @@ const STATIC_ASSETS = [
   "./styles/ios-reminder.css",
   "./styles/xiaoman.css",
   "./styles/themes.css",
-  "./scripts/app.js?v=20261231.studio.5",
+  "./scripts/app.js?v=20261231.studio.6",
   "./scripts/views/push-monitor.js",
   "./styles/push-monitor.css",
   "./scripts/config.js",

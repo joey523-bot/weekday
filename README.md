@@ -196,14 +196,13 @@ git push origin main
 
 ## 图片处理
 
-从「我的 → 图片处理」选择照片。证件照支持红、白、蓝和自定义底色，以及原尺寸、一寸、二寸。首次抠图提取千问返回的透明度，用原图合成。换底和手工修正轮廓在浏览器完成。
+登录页的「图片处理」可以直接使用。登录后也可从「我的 → 图片处理」进入。证件照支持红、白、蓝和自定义底色，以及原尺寸、一寸、二寸。首次抠图提取千问返回的透明度，用原图合成。换底和手工修正轮廓在浏览器完成。
 
 消路人可按描述处理，也可放大照片，把人、影子和倒影一起涂进选区。去水印提供自动模式，照片里有需要保留的文字时可以涂抹水印位置。手动选区之外使用原图，自动编辑可能改动其他细节。可以对比原图、撤销上一步和导出 PNG。
 
 在 Cloudflare Pages 配置以下变量，本地开发可通过未纳入 Git 的 `.dev.vars` 配置。
 
 - `DASHSCOPE_API_KEY` 使用北京地域百炼 API Key，保存在服务端 Secret。
-- `IMAGE_EDIT_ALLOWED_PHONES` 填写允许使用的现有登录手机号，用逗号或空格分隔。兼容旧变量 `WATERMARK_ALLOWED_PHONES`。两个变量均为空时，图片上传接口关闭。
 - `DASHSCOPE_BASE_URL` 默认是 `https://dashscope.aliyuncs.com`。也可以填写同一北京业务空间的专属域名。
 
 证件照与按文字的图像编辑调用 `qwen-image-3.5`。选区修补和自动去水印调用 `wanx2.1-imageedit`。提交后照片发给百炼处理，费用按模型用量结算。照片不写入账号同步或站点缓存。只重试已接受任务的状态查询。停止等待后，百炼已接受的任务可能继续执行并计费。[百炼文档](https://help.aliyun.com/zh/model-studio/image-model) · [模型定价](https://help.aliyun.com/zh/model-studio/model-pricing)
