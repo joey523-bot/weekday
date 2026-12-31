@@ -2,6 +2,7 @@ import { setupPushMonitor, reportDevice } from './views/push-monitor.js';
 import { chooseLogout, retainedAccountMatches } from "./views/logout.js";
 import { setupRecovery } from "./views/recovery.js";
 import { setupClockout } from "./views/clockout.js";
+import { setupImageStudio } from "./views/image-studio.js";
 import { updateClockout } from "./state.js";
 let clockoutUI;
 import { bindRepeatSettings, repeatStatusLabel, displayReminder, nextReminderLabel, isRepeatInactive, hasMultipleTimes } from "./views/repeat.js";
@@ -144,6 +145,7 @@ async function startApplication(root) {
   setupLifestyle(root);
   setupPushMonitor(root);
   clockoutUI=setupClockout(root,{getState,save:updateClockout,sync:flushAccountSync});
+  setupImageStudio(root);
 
   const refs = createRefs(document);
   const state = getState();
