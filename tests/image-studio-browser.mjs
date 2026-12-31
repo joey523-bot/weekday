@@ -179,6 +179,9 @@ try {
   const shot = (name) => page.screenshot({ path: dir + "/" + name + ".png", animations: "disabled" });
   const pixel = (x, y) =>
     q("canvas.st-photo").evaluate((c, [x, y]) => [...c.getContext("2d").getImageData(x, y, 1, 1).data], [x, y]);
+  const watermarkPixels = () =>
+    q("canvas.st-photo").evaluate((canvas) =>
+      [...canvas.getContext("2d").getImageData(30, 45, 180, 45).data]);
   async function paintAt(px, py, span = 0) {
     await q(".st-viewport").evaluate((viewport, [x, y]) => {
       viewport.scrollLeft = viewport.scrollWidth * x / 640 - viewport.clientWidth / 2;
@@ -235,9 +238,7 @@ try {
   assert.equal(calls.length, 0);
   const face = await pixel(320, 360);
   const shirt = await pixel(320, 740);
-  const watermarked = await photo.evaluate((canvas) =>
-    canvas.getContext("2d").getImageData(30, 45, 180, 45).data.some((channel, i) => i % 4 === 0 && channel > 190));
-  assert.ok(watermarked);
+  assert.ok((await watermarkPixels()).some((channel, i) => i % 4 === 0 && channel > 190));
   assert.deepEqual(face, [240, 178, 153, 255]);
   assert.deepEqual(shirt, [245, 245, 245, 255]);
   await send("换红底");
@@ -297,8 +298,7 @@ try {
   assert.equal(calls.at(-1).mask, null);
   assert.equal(polls.length, 2);
   assert.equal(polls[0], polls[1]);
-  assert.ok(await photo.evaluate((canvas) =>
-    canvas.getContext("2d").getImageData(30, 45, 180, 45).data.every((v, i) => v === [40, 70, 90, 255][i % 4])));
+  assert.ok((await watermarkPixels()).every((v, i) => v === [40, 70, 90, 255][i % 4]));
   assert.deepEqual(await pixel(320, 360), face);
   await action("undo").click();
   assert.deepEqual(await pixel(550, 200), [236, 159, 64, 255]);
@@ -400,10 +400,11 @@ try {
   assert.equal(polls.length, guestPollStart + 2);
   assert.equal(polls.at(-1), polls.at(-2));
   assert.deepEqual(await pixel(320, 360), face);
+  assert.ok((await watermarkPixels()).every((v, i) => v === [40, 70, 90, 255][i % 4]));
   const guestDownload = await downloadPixels([[38, 67], [320, 360]], [640, 800]);
   assert.deepEqual(guestDownload, [[40, 70, 90, 255], face]);
   await q("[data-close-dialog]").tap();
-  await auth.waitFor();
+  await page.locator("#imageStudioDialog").waitFor({ state: "hidden" });
   assert.ok(await auth.locator("#accountStartForm").isVisible());
   assert.ok(await entry.isVisible());
   assert.deepEqual(guestAccountCalls, ["GET /api/auth/session"]);
