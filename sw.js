@@ -1,4 +1,4 @@
-const APP_VERSION = "20261231.studio.4";
+const APP_VERSION = "20261231.clean.1";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
@@ -6,11 +6,7 @@ const STATIC_ASSETS = [
   "./manifest.webmanifest",
   "./styles/main.css",
   "./styles/desktop.css",
-  "./styles/image-studio.css",
   "./scripts/views/desktop.js",
-  "./scripts/utils/image-studio.js",
-  "./scripts/views/image-studio.js",
-  "./scripts/services/image-edit.js",
   "./scripts/services/botanical.js",
   "./styles/lifestyle.css",
   "./styles/repeat.css",

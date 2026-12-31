@@ -194,22 +194,8 @@ git push origin main
 
 本地测试：`node --test tests/*.test.mjs`（Node 24，recovery测试使用内存SQLite）；`tests/recovery-browser.mjs`为虚构账号模拟接口交互测试。部署需要单独授权；生产D1迁移、管理员ID绑定、Secret配置、Pages部署及真机验收均尚未执行。密钥轮换使未消费恢复码不可解密，需要清理待处理申请后重新申请；不得打印恢复码或密钥到日志。
 
-## 图片处理
-
-从「我的 → 图片处理」选择照片，输入要求或使用四个快捷语句。发送后由阿里云百炼处理图片和描述。可以基于当前效果继续修改，按住查看原图，或还原最初的照片。关闭对话框清空内存中的图片。保存为 PNG，不保留 EXIF、HDR 或原有色彩配置。
-
-- 去水印和消路人由千问视觉模型定位目标，再提交局部照片与黑白参考图，只回贴定位范围和边缘附近有明显变化的部分。定位失败或构图偏差过大时保留原图。框内可能包含背景，无法保证还原被遮挡的内容。
-- 证件照请求透明人像，用透明度与原照片合成。若模型返回白底人像，会尝试从原图和白底图的差异恢复轮廓，无法判断时保留原图。支持「红底一寸」「换成白底」等要求，同一轮换底复用轮廓。一寸 295×413、二寸 413×579，按中心裁切。
-- 自由修图为全图编辑。原片限制为 40 MB、16777216 像素、长边 8192。上传长边不超过 1536。本站不在数据库或浏览器存储中保存照片和指令，第三方处理和计费遵循服务商条款。
-
-在 Cloudflare Pages 服务端 Secret 设置 DASHSCOPE_API_KEY，使用同地域的 DASHSCOPE_BASE_URL（默认北京）。编辑模型 qwen-image-2.1-pro，定位模型 DASHSCOPE_VL_MODEL 默认 qwen3-vl-plus。旧 IMAGE_EDIT_PROVIDER 或 WATERMARK_PROVIDER 如果存在应为 dashscope。IMAGE_EDIT_ALLOWED_PHONES（兼容 WATERMARK_ALLOWED_PHONES）以逗号分隔，未设置时所有登录用户可调用。
-
-POST /api/image/edit 默认同步提交，若业务空间支持异步可设置 DASHSCOPE_IMAGE_ASYNC=true，202 返回绑定账号的短期任务票据。客户端只重试查询。停止等待不会撤回服务商已接受的任务。前后端同步发布后刷新旧页面。
-
-Node 24 运行 node --test tests/*.test.mjs 和 node tests/image-studio-browser.mjs。后者模拟账号和云端，验证实际浏览器交互与合成。通过 WEEKDAY_PLAYWRIGHT_PATH 和 WEEKDAY_BROWSER_EXECUTABLE 指定路径，设置 WEEKDAY_WEBKIT=1 切换 WebKit。
-
 ## 主分支开发和发布
 
 直接在最新的 `main` 开发。开始前先检查工作区和并行变更，运行 `git fetch origin main`，仅在可以快进时运行 `git merge --ff-only origin/main`。核对 Pages、通知 Worker 各自的生产提交，确认都在开发基线上。若有分叉或生产领先，先保留双方改动并合并测试。
 
-提交候选后，在仓库根目录使用 Node 24 运行 `node tools/check-main-release.mjs`。浏览器环境变量见图片处理验收说明。该命令检查分支、工作区、远端提交是否已包含，运行全量 Node 测试及收入、图片、打卡和更新回归，再检查一次远端。检查失败或测试期间远端变化时，先合并再重测。经授权使用 `git push origin main:main`，禁止强推。Pages 从主分支发布，核验生产提交与主分支一致，并在同一账号界面检查图片处理、实时收入和请假。仅在通知代码有变化且已授权时另行部署 Worker，记录生产对应的源码提交和回滚点。发布不得用未合入主分支的本地包替代同步。
+提交候选后，在仓库根目录使用 Node 24 运行 `node tools/check-main-release.mjs`（通过 `WEEKDAY_PLAYWRIGHT_PATH` 和 `WEEKDAY_BROWSER_EXECUTABLE` 指定浏览器路径，设置 `WEEKDAY_WEBKIT=1` 切换 WebKit）。该命令检查分支、工作区、远端提交是否已包含，运行全量 Node 测试及收入、打卡和更新回归，再检查一次远端。检查失败或测试期间远端变化时，先合并再重测。经授权使用 `git push origin main:main`，禁止强推。Pages 从主分支发布，核验生产提交与主分支一致，并在同一账号界面检查实时收入和请假。仅在通知代码有变化且已授权时另行部署 Worker，记录生产对应的源码提交和回滚点。发布不得用未合入主分支的本地包替代同步。

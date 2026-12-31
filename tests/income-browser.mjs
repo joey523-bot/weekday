@@ -95,16 +95,11 @@ try{
     await other.close();
     await click('[data-revoke]');await click('[data-confirm-revoke]');await q('#leaveRevoke').waitFor({state:'hidden'});
     assert.equal((await sync(p)).earnings.leave.length,1);
-    // The same release and account must expose both features on both layouts.
+    // The same release and account must expose earnings and leave on both layouts.
     await close(p,'clockoutDetail');
     const saved = await sync(p);
     for (const width of [390,1440]) {
       await p.setViewportSize({width,height:844});
-      await click('[data-switch-view=settings]:visible');
-      await click('[data-open-dialog=imageStudioDialog]');
-      await q('#imageStudioDialog[open]').waitFor();
-      assert.ok(await q('#imageStudioDialog [data-tool]').count() >= 4);
-      await close(p,'imageStudioDialog');
       await click('[data-switch-view=overview]:visible');
       await q('.income-today:visible').waitFor();
       await click('#homeClockout');
@@ -112,7 +107,7 @@ try{
       await close(p,'clockoutDetail');
       assert.deepEqual(await sync(p),saved);
     }
-    console.log('PASS image studio, earnings and leave coexist without changing attendance');
+    console.log('PASS earnings and leave work without changing attendance');
     console.log('PASS existing account, visibility, ticking, leave, overlap, multiple days and second device');
   });
   const fresh=demoState();delete fresh.preferences.clockout;fresh.salary.amount='';
