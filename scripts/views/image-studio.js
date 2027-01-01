@@ -355,8 +355,8 @@ export function setupImageStudio(root) {
     const notice = "提交后由阿里云百炼处理照片，可能计费。";
     const tips = {
       idphoto: "纯色蓝底、红底等证件照优先在本机换底。",
-      erase: "可涂抹要消除的人和影子。全图处理可能改变其他细节。",
-      watermark: "简单角标优先在本机处理。有其他文字时请涂抹水印。",
+      erase: "可指定左侧或右侧。多人靠得近时，请涂抹目标及影子。",
+      watermark: "底部抖音水印遮字时，可输入「保留字幕“原句”」。其他水印可涂抹选区。",
       custom: "全图处理可能改变其他细节。",
     };
     q(".st-note").textContent = edgeEdit

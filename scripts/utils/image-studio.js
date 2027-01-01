@@ -13,6 +13,7 @@ export function intent(text, previousPortrait = false) {
   const size = /(?:一|1)寸/.test(text) ? "one" : /(?:二|两|2)寸/.test(text) ? "two" : "";
   const goal = text.split(/[，。；,;\n]/, 1)[0];
   if (/水印|角标/.test(goal) && !/(保留|添加|别删|不要删|不去除).*?(水印|角标)/.test(goal)) return { tool: "watermark" };
+  if (/^(?:保留|保护)(?:原有|原来|原)?字幕/.test(goal)) return { tool: "watermark" };
   if (match || /证件照|换底/.test(text) || (size && previousPortrait))
     return { tool: "idphoto", color: colors[match?.[1]], size };
   if (/(去掉|清除|移除|抹掉|去除|消除|删掉|消掉|删除|擦掉|消路人|P掉|p掉)/.test(goal)) return { tool: "erase" };

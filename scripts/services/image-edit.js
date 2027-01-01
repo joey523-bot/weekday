@@ -1,3 +1,5 @@
+import { subtitlePatch } from "../utils/subtitle-repair.js";
+import { compositeRemoval } from "../utils/local-repair.js";
 import { stampPatch } from "../utils/stamp-repair.js";
 import {
   blobOf,
@@ -191,7 +193,7 @@ export async function editImage(source, tool, instruction, signal, status, mask 
   if (mask && (mask.width !== width || mask.height !== height)) throw Error("选区与原图尺寸不一致。");
   const bounds = mask && brushBounds(mask);
   if (tool === "watermark") {
-    const patch = stampPatch(source, instruction, mask, bounds);
+    const patch = (!mask && subtitlePatch(source, instruction)) || stampPatch(source, instruction, mask, bounds);
     if (patch) {
       status("正在本机修复水印");
       const output = canvas2d(width, height);
@@ -207,7 +209,9 @@ export async function editImage(source, tool, instruction, signal, status, mask 
   let result;
   try {
     result = canvas2d(width, height);
-    if (!mask) {
+    if (!mask && tool === "erase") {
+      compositeRemoval(source, bitmap, result, instruction);
+    } else if (!mask) {
       result.drawImage(bitmap, 0, 0, width, height);
     } else {
       const { x, y, width: w, height: h } = region;
