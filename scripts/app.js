@@ -127,6 +127,7 @@ async function boot() {
     setupRecovery(root);
     imageStudioUI = setupImageStudio(root);
     bindAuthEvents(root);
+    registerServiceWorker();
     return;
   }
 
@@ -906,10 +907,12 @@ function syncViewState(refs) {
   });
 }
 
+let workerRegistrationStarted = false;
 function registerServiceWorker() {
-  if (!("serviceWorker" in navigator)) {
+  if (!("serviceWorker" in navigator) || workerRegistrationStarted) {
     return;
   }
+  workerRegistrationStarted = true;
 
   // Do not reload on controllerchange: repeated controller changes can restart
   // a reload loop because in-memory guards disappear on every navigation.
@@ -919,6 +922,23 @@ function registerServiceWorker() {
       const registration = await navigator.serviceWorker.register("./sw.js", {
         updateViaCache: "none"
       });
+      // The home or guest shell has rendered and window.load has fired.
+      // No startup path waits for the model, its runtime or inference.
+      let scheduled = false;
+      const schedulePortrait = () => {
+        if (scheduled || !navigator.serviceWorker.controller || !navigator.onLine) return;
+        scheduled = true;
+        const prepare = () => {
+          scheduled = false;
+          const foreground = !!document.querySelector("#imageStudioDialog[open]");
+          navigator.serviceWorker.controller?.postMessage({ type: "prepare-portrait", foreground });
+        };
+        if (window.requestIdleCallback) window.requestIdleCallback(prepare, { timeout: 3000 });
+        else window.setTimeout(prepare, 1200);
+      };
+      navigator.serviceWorker.addEventListener("controllerchange", schedulePortrait);
+      window.addEventListener("online", schedulePortrait);
+      schedulePortrait();
       await registration.update();
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {

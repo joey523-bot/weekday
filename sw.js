@@ -1,10 +1,10 @@
-const APP_VERSION = "20270101.studio.4";
+const APP_VERSION = "20270101.studio.5";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./styles/main.css?v=20270101.studio.4",
+  "./styles/main.css?v=20270101.studio.5",
   "./styles/desktop.css",
   "./styles/image-studio.css",
   "./scripts/views/desktop.js",
@@ -33,7 +33,7 @@ const STATIC_ASSETS = [
   "./styles/ios-reminder.css",
   "./styles/xiaoman.css",
   "./styles/themes.css",
-  "./scripts/app.js?v=20270101.studio.4",
+  "./scripts/app.js?v=20270101.studio.5",
   "./scripts/views/push-monitor.js",
   "./styles/push-monitor.css",
   "./scripts/config.js",
@@ -80,12 +80,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
-    )
-  );
-  self.clients.claim();
+  event.waitUntil(Promise.all([activateCaches(), self.clients.claim()]));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -100,25 +95,117 @@ self.addEventListener("fetch", (event) => {
   if (requestUrl.pathname.startsWith("/api/")) {
     return;
   }
-  // These versioned assets are large. Cache them on the first portrait edit
-  // only, never as part of app installation or the normal network-first path.
-  if (requestUrl.pathname.startsWith("/assets/portrait/v1/")) {
-    event.respondWith(portraitAsset(event.request));
-    return;
+  if (requestUrl.pathname.startsWith(PORTRAIT_PATH)) {
+    const file = requestUrl.pathname.slice(PORTRAIT_PATH.length);
+    if (PORTRAIT_FILES.has(file)) {
+      event.respondWith(portraitFile(file, "high").then(response => response.clone()));
+      return;
+    }
   }
-
   event.respondWith(networkFirst(event.request));
 });
 
-async function portraitAsset(request) {
-  const cache = await caches.open(CACHE_NAME).catch(() => null);
-  const cached = await cache?.match(request);
-  if (cached) return cached;
-  const response = await fetch(request);
-  if (cache && response.status === 200 && !response.headers.get("content-type")?.includes("text/html")) {
-    await cache.put(request, response.clone()).catch(() => {});
+// Version the model separately from the application shell. These files are
+// deliberately absent from STATIC_ASSETS so they cannot delay installation.
+const PORTRAIT_VERSION = "v1";
+const PORTRAIT_CACHE = "weekday-portrait-" + PORTRAIT_VERSION;
+const PORTRAIT_PATH = "/assets/portrait/" + PORTRAIT_VERSION + "/";
+const PORTRAIT_FILES = new Map([
+  ["ort.wasm.min.mjs", 48259],
+  ["ort-wasm-simd-threaded.mjs", 20856],
+  ["ort-wasm-simd-threaded.wasm", 11210254],
+  ["modnet-fp16.onnx", 12984781]
+]);
+const portraitDownloads = new Map();
+
+async function activateCaches() {
+  const keys = await caches.keys();
+  const oldShells = keys.filter(key => key.startsWith("yoyuan-ledger-") && key !== CACHE_NAME);
+  // Carry over any versioned model assets stored by the earlier on-demand loader.
+  if (oldShells.length && !keys.includes(PORTRAIT_CACHE)) {
+    const cache = await caches.open(PORTRAIT_CACHE);
+    for (const file of PORTRAIT_FILES.keys()) {
+      const path = PORTRAIT_PATH + file;
+      const response = await caches.match(path);
+      if (response?.ok) await cache.put(path, response).catch(() => {});
+    }
   }
-  return response;
+  const oldModels = keys.filter(key => key.startsWith("weekday-portrait-") && key !== PORTRAIT_CACHE);
+  await Promise.all([...oldShells, ...oldModels].map(key => caches.delete(key)));
+}
+
+async function loadPortraitFile(file, priority, report) {
+  const path = PORTRAIT_PATH + file;
+  const cache = await caches.open(PORTRAIT_CACHE).catch(() => null);
+  const cached = await cache?.match(path);
+  if (cached) return cached;
+  const response = await fetch(path, { priority, signal: AbortSignal.timeout(120000) });
+  if (response.status !== 200 || !response.body || response.headers.get("content-type")?.includes("text/html")) {
+    throw Error("Invalid portrait asset");
+  }
+  // Count decoded bytes so progress also works with gzip/Brotli. Never cache
+  // a partial download or a successful HTML fallback from a static host.
+  const bytes = new Uint8Array(PORTRAIT_FILES.get(file));
+  const reader = response.body.getReader();
+  let offset = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes.set(value, offset);
+    offset += value.byteLength;
+    report(offset);
+  }
+  if (offset !== bytes.length) throw Error("Incomplete portrait asset");
+  const type = file.endsWith(".mjs") ? "text/javascript" : file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
+  const result = new Response(bytes, { headers: { "Content-Type": type } });
+  if (cache) await cache.put(path, result.clone()).catch(() => {});
+  return result;
+}
+
+// Share one in-flight download across tabs, the UI and the inference worker.
+function portraitFile(file, priority, onProgress) {
+  let task = portraitDownloads.get(file);
+  if (!task) {
+    task = { loaded: 0, listeners: new Set() };
+    portraitDownloads.set(file, task);
+    task.promise = loadPortraitFile(file, priority, loaded => {
+      task.loaded = loaded;
+      for (const fn of task.listeners) fn(loaded);
+    }).finally(() => portraitDownloads.delete(file));
+  }
+  if (onProgress) {
+    task.listeners.add(onProgress);
+    onProgress(task.loaded);
+  }
+  return task.promise;
+}
+
+async function preparePortrait(client) {
+  if (!client) {
+    // Background transfers are low priority, one file at a time.
+    for (const file of PORTRAIT_FILES.keys()) await portraitFile(file, "low");
+    return;
+  }
+  // Opening the editor starts remaining transfers immediately, without
+  // restarting files that have already begun.
+  const total = [...PORTRAIT_FILES.values()].reduce((sum, size) => sum + size, 0);
+  let last = -1, received = 0;
+  const send = percent => {
+    if (percent === last) return;
+    last = percent;
+    client.postMessage({ type: "portrait-progress", percent });
+  };
+  const results = await Promise.allSettled([...PORTRAIT_FILES].map(async ([file, size]) => {
+    let previous = 0;
+    const report = loaded => {
+      received += loaded - previous;
+      previous = loaded;
+      send(Math.min(99, Math.floor(100 * received / total)));
+    };
+    await portraitFile(file, "high", report);
+    report(size);
+  }));
+  send(results.every(result => result.status === "fulfilled") ? 100 : null);
 }
 
 self.addEventListener("push", (event) => {
@@ -144,6 +231,9 @@ self.addEventListener("push", (event) => {
 });
 
 self.addEventListener("message", event => {
+  if (event.data?.type === "prepare-portrait") {
+    event.waitUntil(preparePortrait(event.data.foreground ? event.source : null).catch(() => {}));
+  }
   if (event.data?.type === 'flush-push-receipts') event.waitUntil(sendReceipts().catch(() => {}));
 });
 

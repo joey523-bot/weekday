@@ -42,7 +42,7 @@ export async function portraitMatte(source, signal, status) {
     input.fillRect(0, 0, w, h);
     input.imageSmoothingQuality = "high";
     input.drawImage(source, 0, 0, w, h);
-    status("正在加载 MODNet 人像模型…");
+    status("正在加载 MODNet 人像模型…", true);
     const alpha = await predict(input.getImageData(0, 0, w, h), signal, status);
     signal.throwIfAborted();
     const mask = input.createImageData(w, h);

@@ -306,6 +306,17 @@ export function setupImageStudio(root) {
   let original, current, previous, portrait, job, mode, comparing, loading, selectedTool;
   let tool = "idphoto";
   let load = 0;
+  let modelProgress = null;
+  let modelLoading = "";
+
+  function downloadNote() {
+    return modelProgress !== null && modelProgress < 100 ? `正在下载人像模型 ${modelProgress}%` : "";
+  }
+
+  function portraitNote() {
+    const state = downloadNote() || (modelProgress === 100 ? "本机 MODNet 已就绪" : "优先使用本机 MODNet");
+    return state + "。本机无法处理时可能上传百炼并计费。";
+  }
 
   function message(value = "") {
     q('[role="alert"]').textContent = value;
@@ -357,14 +368,13 @@ export function setupImageStudio(root) {
     submit.classList.toggle("st-auto", automatic);
     const notice = "云端处理由阿里云百炼提供，可能计费。";
     const tips = {
-      idphoto: "优先使用本机 MODNet，首次加载约 24 MB。本机无法处理时可能上传百炼并计费。",
       erase: "可指定左侧或右侧。多人靠得近时，请涂抹目标及影子。",
       watermark: "自动识别水印和字幕。需要时会上传局部图片识别字幕。",
       custom: "全图处理可能改变其他细节。",
     };
     q(".st-note").textContent = edgeEdit
       ? `${portrait.method}。放大后可涂抹保留或移除的部分。`
-      : current && tool === "idphoto" ? tips.idphoto : notice + (current && !selected ? tips[tool] || "" : "");
+      : tool === "idphoto" ? portraitNote() : notice + (current && !selected ? tips[tool] || "" : "");
   }
 
   function paint(next) {
@@ -423,6 +433,13 @@ export function setupImageStudio(root) {
 
   const lifecycle = new AbortController();
   const events = { signal: lifecycle.signal };
+  navigator.serviceWorker?.addEventListener("message", ({ data }) => {
+    if (!dialog.open || data?.type !== "portrait-progress") return;
+    modelProgress = data.percent;
+    if (tool !== "idphoto" || portrait) return;
+    q(".st-note").textContent = portraitNote();
+    if (job && modelLoading) progress.querySelector("span").textContent = downloadNote() || modelLoading;
+  }, events);
   dialog.addEventListener("close", () => {
     if (!dialog.open) wipeMemory();
   }, events);
@@ -437,6 +454,7 @@ export function setupImageStudio(root) {
   entry.addEventListener("click", async () => {
     if (dialog.open) return;
     dialog.showModal();
+    navigator.serviceWorker?.controller?.postMessage({ type: "prepare-portrait", foreground: true });
     const id = load;
     try {
       const response = await fetch("/api/image/edit", { cache: "no-store", signal: lifecycle.signal });
@@ -522,8 +540,10 @@ export function setupImageStudio(root) {
     if (tool === "custom" && !instruction) return;
     const controller = job = new AbortController();
     const { signal } = controller;
-    const status = (value) => {
-      if (!signal.aborted) progress.querySelector("span").textContent = value;
+    const status = (value, preparingModel = false) => {
+      if (signal.aborted) return;
+      modelLoading = preparingModel ? value : "";
+      progress.querySelector("span").textContent = (preparingModel && downloadNote()) || value;
     };
     text.blur();
     message();
