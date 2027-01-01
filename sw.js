@@ -1,12 +1,17 @@
-const APP_VERSION = "20261231.monitor.2";
+const APP_VERSION = "20270101.preview.1";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./styles/main.css",
+  "./styles/main.css?v=20270101.preview.1",
   "./styles/desktop.css",
+  "./styles/image-studio.css",
   "./scripts/views/desktop.js",
+  "./scripts/utils/image-studio.js",
+  "./scripts/utils/stamp-repair.js",
+  "./scripts/views/image-studio.js",
+  "./scripts/services/image-edit.js",
   "./scripts/services/botanical.js",
   "./styles/lifestyle.css",
   "./styles/repeat.css",
@@ -23,7 +28,7 @@ const STATIC_ASSETS = [
   "./styles/ios-reminder.css",
   "./styles/xiaoman.css",
   "./styles/themes.css",
-  "./scripts/app.js",
+  "./scripts/app.js?v=20270101.preview.1",
   "./scripts/views/push-monitor.js",
   "./styles/push-monitor.css",
   "./scripts/config.js",
