@@ -1,10 +1,10 @@
-const APP_VERSION = "20270101.studio.3";
+const APP_VERSION = "20270101.studio.4";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./styles/main.css?v=20270101.studio.3",
+  "./styles/main.css?v=20270101.studio.4",
   "./styles/desktop.css",
   "./styles/image-studio.css",
   "./scripts/views/desktop.js",
@@ -15,6 +15,8 @@ const STATIC_ASSETS = [
   "./scripts/utils/local-repair.js",
   "./scripts/views/image-studio.js",
   "./scripts/services/image-edit.js",
+  "./scripts/services/portrait-model.js",
+  "./scripts/services/portrait-worker.js",
   "./scripts/services/botanical.js",
   "./styles/lifestyle.css",
   "./styles/repeat.css",
@@ -31,7 +33,7 @@ const STATIC_ASSETS = [
   "./styles/ios-reminder.css",
   "./styles/xiaoman.css",
   "./styles/themes.css",
-  "./scripts/app.js?v=20270101.studio.3",
+  "./scripts/app.js?v=20270101.studio.4",
   "./scripts/views/push-monitor.js",
   "./styles/push-monitor.css",
   "./scripts/config.js",
@@ -98,9 +100,26 @@ self.addEventListener("fetch", (event) => {
   if (requestUrl.pathname.startsWith("/api/")) {
     return;
   }
+  // These versioned assets are large. Cache them on the first portrait edit
+  // only, never as part of app installation or the normal network-first path.
+  if (requestUrl.pathname.startsWith("/assets/portrait/v1/")) {
+    event.respondWith(portraitAsset(event.request));
+    return;
+  }
 
   event.respondWith(networkFirst(event.request));
 });
+
+async function portraitAsset(request) {
+  const cache = await caches.open(CACHE_NAME).catch(() => null);
+  const cached = await cache?.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (cache && response.status === 200 && !response.headers.get("content-type")?.includes("text/html")) {
+    await cache.put(request, response.clone()).catch(() => {});
+  }
+  return response;
+}
 
 self.addEventListener("push", (event) => {
   const payload = event.data ? safeParse(event.data.text()) : {};

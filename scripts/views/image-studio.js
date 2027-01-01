@@ -357,14 +357,14 @@ export function setupImageStudio(root) {
     submit.classList.toggle("st-auto", automatic);
     const notice = "云端处理由阿里云百炼提供，可能计费。";
     const tips = {
-      idphoto: "纯色蓝底、红底等证件照优先在本机换底。",
+      idphoto: "优先使用本机 MODNet，首次加载约 24 MB。本机无法处理时可能上传百炼并计费。",
       erase: "可指定左侧或右侧。多人靠得近时，请涂抹目标及影子。",
       watermark: "自动识别水印和字幕。需要时会上传局部图片识别字幕。",
       custom: "全图处理可能改变其他细节。",
     };
     q(".st-note").textContent = edgeEdit
-      ? "换底和修正边缘在本机完成。放大后可涂抹保留或移除的部分。"
-      : notice + (current && !selected ? tips[tool] || "" : "");
+      ? `${portrait.method}。放大后可涂抹保留或移除的部分。`
+      : current && tool === "idphoto" ? tips.idphoto : notice + (current && !selected ? tips[tool] || "" : "");
   }
 
   function paint(next) {
@@ -492,7 +492,7 @@ export function setupImageStudio(root) {
 
   function updatePortrait(photo = portrait) {
     const { layer, source } = photo;
-    const nextPortrait = { layer, source, color: color.value, size: size.value };
+    const nextPortrait = { layer, source, method: photo.method, color: color.value, size: size.value };
     let refined;
     try {
       if (workspace.hasPaint) {
@@ -534,9 +534,10 @@ export function setupImageStudio(root) {
       if (tool === "idphoto") {
         if (portrait) updatePortrait();
         else {
-          layer = await extractPortrait(current, signal, status);
+          const extracted = await extractPortrait(current, signal, status);
+          layer = extracted.layer;
           signal.throwIfAborted();
-          updatePortrait({ source: current, layer });
+          updatePortrait({ source: current, layer, method: extracted.method });
           layer = null;
         }
       } else {

@@ -1,4 +1,5 @@
 import { subtitlePatch } from "../utils/subtitle-repair.js";
+import { portraitMatte } from "./portrait-model.js";
 import { compositeRemoval } from "../utils/local-repair.js";
 import { stampPatch } from "../utils/stamp-repair.js";
 import {
@@ -133,22 +134,34 @@ async function generate(source, tool, instruction, signal, status, mask, region)
 export async function extractPortrait(source, signal, status) {
   const { width, height } = source;
   const region = { x: 0, y: 0, width, height };
-  if (width * height <= 6000000) {
-    const pixels = source.getContext("2d").getImageData(0, 0, width, height);
-    const backdrop = studioBackdrop(pixels.data, width, height);
-    if (backdrop) {
-      status("正在本机提取人像");
-      const keyed = keyPortrait(pixels.data, width, height, backdrop);
-      const output = canvas2d(width, height);
-      output.putImageData(new ImageData(keyed, width, height), 0, 0);
-      return output.canvas;
-    }
-  }
-  const bitmap = await generate(source, "idphoto", "", signal, status, null, region);
-  let layer, strip;
+  let layer, strip, bitmap;
   try {
-    layer = canvas2d(width, height);
+    try {
+      bitmap = await portraitMatte(source, signal, status);
+    } catch {
+      signal.throwIfAborted();
+      status("本机模型不可用，正在尝试备用方式…");
+    }
     const original = source.getContext("2d");
+    if (width * height <= 6000000) {
+      const pixels = original.getImageData(0, 0, width, height);
+      const backdrop = studioBackdrop(pixels.data, width, height);
+      if (backdrop) {
+        layer = canvas2d(width, height);
+        let matte;
+        if (bitmap) {
+          layer.drawImage(bitmap, 0, 0, width, height);
+          matte = layer.getImageData(0, 0, width, height).data;
+        }
+        status(matte ? "正在清理发丝和衣领的底色…" : "正在按纯色背景提取人像…");
+        keyPortrait(pixels.data, width, height, backdrop, matte);
+        layer.putImageData(pixels, 0, 0);
+        return { layer: layer.canvas, method: matte ? "MODNet 本机抠图" : "本机纯色抠图" };
+      }
+    }
+    const method = bitmap ? "MODNet 本机抠图" : "百炼云端抠图";
+    if (!bitmap) bitmap = await generate(source, "idphoto", "", signal, status, null, region);
+    layer = canvas2d(width, height);
     strip = canvas2d(width, Math.min(268, height));
     let clear = 0, solid = 0;
     // Overlap the strips so edge samples can cross a strip boundary.
@@ -169,7 +182,7 @@ export async function extractPortrait(source, signal, status) {
     if (clear < width * height * 0.01 || solid < width * height * 0.04) {
       throw Error("没有得到有效的人像透明轮廓，已保留原图。");
     }
-    return layer.canvas;
+    return { layer: layer.canvas, method };
   } catch (error) {
     release(layer?.canvas);
     throw error;

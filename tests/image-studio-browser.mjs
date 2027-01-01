@@ -114,6 +114,7 @@ const server = createServer(async (req, res) => {
       "Content-Type",
       {
         js: "text/javascript",
+        mjs: "text/javascript",
         wasm: "application/wasm",
         html: "text/html",
         jpg: "image/jpeg",
@@ -135,7 +136,7 @@ try {
     executablePath: process.env.WEEKDAY_BROWSER_EXECUTABLE,
     headless: true,
   });
-  async function newPage(guestAccountCalls) {
+  async function newPage(guestAccountCalls, useModel = false) {
     const instance = await browser.newPage({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
@@ -143,6 +144,8 @@ try {
       timezoneId: "Asia/Shanghai",
     });
     instance.setDefaultTimeout(8500);
+    // Exercise the existing cloud fallback with deterministic simulated masks.
+    if (!useModel) await instance.addInitScript(() => { window.Worker = undefined; });
     instance.on("pageerror", (e) => {
       errors.push(e.message);
       console.error(e);
@@ -504,6 +507,26 @@ try {
   assert.deepEqual(guestAccountCalls, ["GET /api/auth/session"]);
   assert.deepEqual(errors, []);
   console.log("PASS anonymous entry, portrait editing, async watermark cleanup and download without account actions");
+  // Optional local photo. Keep personal fixtures out of source control.
+  if (process.env.WEEKDAY_PORTRAIT_FIXTURE) {
+    await page.close();
+    page = await newPage([], true);
+    const start = calls.length;
+    await page.goto(origin);
+    await page.locator(".auth-screen [data-open-dialog=imageStudioDialog]").tap();
+    await q("input[type=file]").setInputFiles(process.env.WEEKDAY_PORTRAIT_FIXTURE);
+    await q("canvas.st-photo").waitFor();
+    await q("[data-color=red]").tap();
+    await q("form button[type=submit]").tap();
+    await action("save").waitFor({ timeout: 30000 });
+    assert.match(await q(".st-note").innerText(), /MODNet/);
+    assert.deepEqual(await pixel(15, 15), [217, 43, 43, 255]);
+    await q("[data-color=white]").tap();
+    assert.deepEqual(await pixel(15, 15), [255, 255, 255, 255]);
+    assert.equal(calls.length, start, "local portrait inference must not upload the photo");
+    assert.deepEqual(errors, []);
+    console.log("PASS real MODNet model, local red and white backgrounds, no image API calls");
+  }
 } finally {
   await browser?.close();
   server.close();

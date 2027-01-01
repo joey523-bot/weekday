@@ -190,20 +190,8 @@ export function studioBackdrop(data, width, height) {
   return { hi, lo, ref };
 }
 
-// Build a narrow band on both sides of the transition. Estimate the local
-// backdrop and foreground separately to handle gradients and JPEG colour bleed.
-export function keyPortrait(data, width, height, { hi, lo, ref }) {
-  const n = width * height;
-  const labels = new Uint8Array(n);
-  const radius = Math.max(8, Math.min(36, Math.round(width / 40)));
-  const saturation = ref[hi] - ref[lo];
-  const bgThreshold = Math.max(89, saturation * 0.59);
-  for (let p = 0; p < n; p++) {
-    const i = 4 * p;
-    const chroma = data[i + hi] - data[i + lo];
-    if (chroma > bgThreshold && data[i + hi] > ref[hi] - 60) labels[p] = 1;
-    else if (chroma < 52) labels[p] = 2;
-  }
+function connectedBackdrop(labels, width, height) {
+  const n = labels.length;
   // Ignore disconnected patches of the same colour on clothing.
   const queue = new Uint32Array(n);
   let tail = 0;
@@ -225,13 +213,29 @@ export function keyPortrait(data, width, height, { hi, lo, ref }) {
     connect(p + width);
   }
   for (let p = 0; p < n; p++) {
-    if (labels[p] === 1)
-      labels[p] = 4; // Disconnected, e.g. a blue pattern on the shirt.
+    if (labels[p] === 1) labels[p] = 4;
     else if (labels[p] === 3) labels[p] = 1;
   }
-  // Distance to the opposite side of the connected backdrop. Reuse the
-  // flood-fill buffer once connectivity is known.
-  const depth = new Uint8Array(queue.buffer, 0, n);
+  return new Uint8Array(queue.buffer, 0, n);
+}
+
+// Build a narrow band on both sides of the transition. Estimate the local
+// backdrop and foreground separately to handle gradients and JPEG colour bleed.
+export function keyPortrait(data, width, height, { hi, lo, ref }, matte = null) {
+  const n = width * height;
+  const labels = new Uint8Array(n);
+  const radius = Math.max(8, Math.min(36, Math.round(width / 40)));
+  const saturation = ref[hi] - ref[lo];
+  const bgThreshold = Math.max(89, saturation * 0.59);
+  for (let p = 0; p < n; p++) {
+    const i = 4 * p;
+    const chroma = data[i + hi] - data[i + lo];
+    // With MODNet the silhouette comes from the alpha map. The colour key
+    // alone cannot tell the difference between a blue shirt and a blue wall.
+    if (matte ? matte[i + 3] < 128 : chroma > bgThreshold && data[i + hi] > ref[hi] - 60) labels[p] = 1;
+    else if (chroma < 52) labels[p] = 2;
+  }
+  const depth = matte ? new Uint8Array(n) : connectedBackdrop(labels, width, height);
   const distance = (p, q) => ((labels[p] === 1) === (labels[q] === 1) ? depth[q] : 0);
   for (let p = 0; p < n; p++) {
     depth[p] = 1 + Math.min(p % width ? distance(p, p - 1) : 254, p >= width ? distance(p, p - width) : 254, 254);
@@ -254,17 +258,19 @@ export function keyPortrait(data, width, height, { hi, lo, ref }) {
     const i = p * 4;
     const outside = labels[p] === 1;
     const spill = data[i + hi] - data[i + lo];
-    const fringe = !outside && spill > 44 && depth[p] < radius * 1.5;
+    const fringe = !outside && spill > 44 && depth[p] < radius * 1.5 && (!matte || matte[i + 3] < 251);
     if (labels[p] === 4 || (!fringe && depth[p] > inset * 1.5)) {
       if (outside) result[i + 3] = 0;
       continue;
     }
     const x = p % width,
       y = (p / width) | 0;
-    const left = -Math.min(6, Math.floor(x / stride));
-    const right = Math.min(6, Math.floor((width - 1 - x) / stride));
-    const top = -Math.min(6, Math.floor(y / stride));
-    const bottom = Math.min(6, Math.floor((height - 1 - y) / stride));
+    // Reach beyond fine strands to sample the opaque hair underneath.
+    const reach = matte ? 9 : 6;
+    const left = -Math.min(reach, Math.floor(x / stride));
+    const right = Math.min(reach, Math.floor((width - 1 - x) / stride));
+    const top = -Math.min(reach, Math.floor(y / stride));
+    const bottom = Math.min(reach, Math.floor((height - 1 - y) / stride));
     let br = 0,
       bg = 0,
       bb = 0,
@@ -279,7 +285,7 @@ export function keyPortrait(data, width, height, { hi, lo, ref }) {
         bg += weight * data[4 * q + 1];
         bb += weight * data[4 * q + 2];
       }
-    if (!weights && fringe) {
+    if (!weights && (fringe || matte)) {
       // In narrow gaps between strands the nearest background can be mixed.
       [br, bg, bb] = ref;
       weights = 1;
@@ -319,7 +325,15 @@ export function keyPortrait(data, width, height, { hi, lo, ref }) {
         coverage += weight * a;
       }
     if (!weights) {
-      if (outside) result[i + 3] = 0;
+      if (matte) {
+        // A detached wisp can be too far from any opaque foreground sample.
+        // Invert the background blend instead of leaving a solid blue speck.
+        const a = clamp((matte[i + 3] - 24) / 207);
+        result[i + 3] = data[i + 3] * a;
+        result[i] = br + dr / Math.max(a, 0.18);
+        result[i + 1] = bg + dg / Math.max(a, 0.18);
+        result[i + 2] = bb + db / Math.max(a, 0.18);
+      } else if (outside) result[i + 3] = 0;
       continue;
     }
     fr /= weights;
@@ -333,10 +347,23 @@ export function keyPortrait(data, width, height, { hi, lo, ref }) {
     // pale skin or clothing would instead tint it with the new backdrop.
     const dark = clamp((135 - (fr + fg + fb) / 3) / 55);
     const a = clamp((coverage - 0.24 + 0.19 * dark) / (0.55 + 0.36 * dark));
-    result[i + 3] = data[i + 3] * (a + inner * (1 - a) * (1 - dark * tint * 0.45));
+    const local = a + inner * (1 - a) * (1 - dark * tint * 0.45);
+    // Follow the model at normal edges and the higher resolution source
+    // where individual dark strands are thinner than a model pixel.
+    const model = matte ? clamp((matte[i + 3] - 38) / 179) : local;
+    const detail = 0.32 + dark * 0.42;
+    result[i + 3] = data[i + 3] * (model + (local - model) * detail);
     result[i] = fr + fade * (data[i] - fr);
     result[i + 1] = fg + fade * (data[i + 1] - fg);
     result[i + 2] = fb + fade * (data[i + 2] - fb);
+    if (matte && dark > 0) {
+      // Reduce reflected studio colour on dark edge pixels without changing
+      // their brightness. Taper off inside the subject.
+      const luma = 0.299 * result[i] + 0.587 * result[i + 1] + 0.114 * result[i + 2];
+      const reflected = clamp((result[i + hi] - result[i + lo] - 8) / 36);
+      const strength = dark * reflected * clamp(1 - depth[p] / (inset * 1.5));
+      for (let c = 0; c < 3; c++) result[i + c] += strength * (luma - result[i + c]);
+    }
   }
   // Reuse the caller’s scratch ImageData. The canvas still holds the original.
   const output = data;

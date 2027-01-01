@@ -149,3 +149,32 @@ test("mixed hair, skin and shirt edges retain fine strands and stay distinct at 
     assert.equal(read(290, y)[3], 0);
   }
 });
+
+test("portrait inference keeps the aspect ratio and bounds the WASM input size", async () => {
+  const { portraitInputSize } = await import("../scripts/services/portrait-model.js");
+  assert.deepEqual(portraitInputSize(750, 1050), [512, 704]);
+  assert.deepEqual(portraitInputSize(4096, 2048), [768, 384]);
+  assert.deepEqual(portraitInputSize(90, 90), [512, 512]);
+});
+
+test("a model silhouette preserves blue fabric touching the backdrop and matte-defined openings", () => {
+  const w = 200, h = 280;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const mask = new Uint8ClampedArray(data.length);
+  const pixel = (x, y) => 4 * (x + y * w);
+  const blue = [10, 175, 240, 255];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const person = y > 30 && x >= 40 && x <= 160;
+    const shirt = y > 195 && x <= 82;
+    const opening = x >= 95 && x <= 128 && y >= 110 && y <= 148;
+    const i = pixel(x, y);
+    data.set(!person || shirt ? blue : [226, 181, 178, 255], i);
+    mask[i + 3] = person && !opening ? 255 : 0;
+  }
+  const output = keyPortrait(data, w, h, studioBackdrop(data, w, h), mask);
+  const read = (x, y) => [...output.slice(pixel(x, y), pixel(x, y) + 4)];
+  assert.deepEqual(read(60, 240), blue);
+  assert.equal(read(110, 130)[3], 0);
+  assert.deepEqual(read(100, 86), [226, 181, 178, 255]);
+  assert.equal(read(8, 90)[3], 0);
+});
