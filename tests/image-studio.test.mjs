@@ -115,3 +115,37 @@ test("local stamp repair requires a quiet surround and respects corner instructi
   const mask = { getContext: () => ({ getImageData: (x,y,w,h) => ({data:new Uint8ClampedArray(w*h*4)}) }) };
   assert.equal(stampPatch(source,"",mask,{left:6,right:120,top:6,bottom:31}),null);
 });
+
+test("mixed hair, skin and shirt edges retain fine strands and stay distinct at junctions", () => {
+  const w = 360,
+    h = 450;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const pixel = (x, y) => 4 * (x + y * w);
+  const blue = [7, 181, 241],
+    hair = [30, 37, 61],
+    skin = [226, 181, 178],
+    shirt = [246, 244, 244];
+  const blend = (rgb, a) => [...rgb.map((v, i) => Math.round(v * a + blue[i] * (1 - a))), 255];
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const color = y < 175 ? hair : y < 320 ? skin : shirt;
+      const alpha = y < 55 || x < 80 ? 0 : x < 280 ? 1 : x === 280 ? 0.55 : 0;
+      data.set(blend(color, alpha), pixel(x, y));
+    }
+  for (let y = 80; y < 135; y++) data.set(blend(hair, 0.17), pixel(282, y));
+  data.set([...blue, 255], pixel(274, 365));
+  const out = keyPortrait(data, w, h, studioBackdrop(data, w, h));
+  const read = (x, y) => [...out.slice(pixel(x, y), pixel(x, y) + 4)];
+  const strand = read(282, 110);
+  assert.ok(strand[3] > 10 && strand[3] < 70);
+  assert.ok(strand[2] - strand[0] < 45);
+  assert.ok(read(280, 174)[0] < 90);
+  assert.ok(read(280, 175)[0] > 170);
+  assert.ok(read(280, 319)[1] < 215);
+  assert.ok(read(280, 320)[1] > 220);
+  assert.deepEqual(read(274, 365), [...blue, 255]);
+  for (const y of [174, 175, 319, 320]) {
+    assert.ok(read(280, y)[3] > 95 && read(280, y)[3] < 175);
+    assert.equal(read(290, y)[3], 0);
+  }
+});

@@ -225,93 +225,155 @@ export function keyPortrait(data, width, height, { hi, lo, ref }) {
     connect(p + width);
   }
   for (let p = 0; p < n; p++) {
-    if (labels[p] === 1) labels[p] = 0;
+    if (labels[p] === 1)
+      labels[p] = 4; // Disconnected, e.g. a blue pattern on the shirt.
     else if (labels[p] === 3) labels[p] = 1;
   }
-  // Distance inside the silhouette. A sample just inside a JPEG boundary
-  // can still contain colour from the old backdrop.
-  const depth = new Uint8Array(n);
+  // Distance to the opposite side of the connected backdrop. Reuse the
+  // flood-fill buffer once connectivity is known.
+  const depth = new Uint8Array(queue.buffer, 0, n);
+  const distance = (p, q) => ((labels[p] === 1) === (labels[q] === 1) ? depth[q] : 0);
   for (let p = 0; p < n; p++) {
-    if (labels[p] !== 1) depth[p] = Math.min(254,
-      p % width ? depth[p - 1] : 254, p >= width ? depth[p - width] : 254) + 1;
+    depth[p] = 1 + Math.min(p % width ? distance(p, p - 1) : 254, p >= width ? distance(p, p - width) : 254, 254);
   }
   for (let p = n - 1; p >= 0; p--) {
-    depth[p] = Math.min(depth[p], (p + 1) % width ? 1 + depth[p + 1] : 255,
-      p + width < n ? 1 + depth[p + width] : 255);
+    depth[p] = Math.min(
+      depth[p],
+      (p + 1) % width ? 1 + distance(p, p + 1) : 255,
+      p + width < n ? 1 + distance(p, p + width) : 255,
+    );
   }
+
+  // A JPEG edge can contain contributions from both the person and the
+  // backdrop over several pixels. Estimate both from uncontaminated samples.
   const inset = Math.max(5, Math.round(radius * 0.48));
-  const directions = [1, -1, width, -width, width + 1, width - 1, 1 - width, -1 - width];
-  function find(p, x, foreground) {
-    for (let d = 1; d <= radius; d++) {
-      for (const step of directions) {
-        const q = p + d * step;
-        if (foreground ? !(depth[q] >= inset && labels[q] === 2) : labels[q] !== 1) continue;
-        if (Math.abs(q % width - x) > d) continue;
-        const deeper = q + step * Math.min(5, Math.ceil(radius / 4));
-        return labels[deeper] === labels[q] && Math.abs(deeper % width - x) <= d + 5 ? deeper : q;
-      }
-    }
-    return -1;
-  }
+  const stride = Math.max(1, Math.round(radius / 6));
+  const clamp = (value) => Math.max(0, Math.min(1, value));
   const result = new Uint8ClampedArray(data);
   for (let p = 0; p < n; p++) {
-    if (depth[p] >= radius) continue;
-    if (depth[p] >= inset && data[4 * p + hi] - data[4 * p + lo] < 58) continue;
-    const i = 4 * p;
-    const x = p % width;
-    if (labels[p] === 1 && Math.abs(data[i + hi] - ref[hi]) < 22 &&
-        data[i + hi] - data[i + lo] > saturation * 0.8) {
-      result[i + 3] = 0;
+    const i = p * 4;
+    const outside = labels[p] === 1;
+    const spill = data[i + hi] - data[i + lo];
+    const fringe = !outside && spill > 44 && depth[p] < radius * 1.5;
+    if (labels[p] === 4 || (!fringe && depth[p] > inset * 1.5)) {
+      if (outside) result[i + 3] = 0;
       continue;
     }
-    const f = find(p, x, true) * 4;
-    if (f < 0) {
-      if (labels[p] === 1) result[i + 3] = 0;
+    const x = p % width,
+      y = (p / width) | 0;
+    const left = -Math.min(6, Math.floor(x / stride));
+    const right = Math.min(6, Math.floor((width - 1 - x) / stride));
+    const top = -Math.min(6, Math.floor(y / stride));
+    const bottom = Math.min(6, Math.floor((height - 1 - y) / stride));
+    let br = 0,
+      bg = 0,
+      bb = 0,
+      weights = 0;
+    for (let v = top; v <= bottom; v++)
+      for (let u = left; u <= right; u++) {
+        const q = p + (v * width + u) * stride;
+        if (labels[q] !== 1 || depth[q] < inset) continue;
+        const weight = 1 / (4 + u * u + v * v);
+        weights += weight;
+        br += weight * data[4 * q];
+        bg += weight * data[4 * q + 1];
+        bb += weight * data[4 * q + 2];
+      }
+    if (!weights && fringe) {
+      // In narrow gaps between strands the nearest background can be mixed.
+      [br, bg, bb] = ref;
+      weights = 1;
+    }
+    if (!weights) {
+      if (outside) result[i + 3] = 0;
       continue;
     }
-    const b = find(p, x, false) * 4;
-    if (b < 0) continue;
-    let dot = 0, norm = 0;
-    for (let c = 0; c < 3; c++) {
-      const diff = data[f + c] - data[b + c];
-      dot += (data[i + c] - data[b + c]) * diff;
-      norm += diff * diff;
+    br /= weights;
+    bg /= weights;
+    bb /= weights;
+    const dr = data[i] - br,
+      dg = data[i + 1] - bg,
+      db = data[i + 2] - bb;
+    let fr = 0,
+      fg = 0,
+      fb = 0,
+      coverage = 0;
+    weights = 0;
+    // Prefer samples that explain this pixel as a blend with the backdrop.
+    // At a temple, a nearby skin sample should not paint over a dark hair.
+    for (let v = top; v <= bottom; v++)
+      for (let u = left; u <= right; u++) {
+        const q = p + (v * width + u) * stride;
+        if (labels[q] !== 2 || depth[q] < inset) continue;
+        const j = 4 * q;
+        const r = data[j] - br,
+          g = data[j + 1] - bg,
+          b = data[j + 2] - bb;
+        const a = clamp((dr * r + dg * g + db * b) / Math.max(1, r * r + g * g + b * b));
+        const error = (dr - a * r) ** 2 + (dg - a * g) ** 2 + (db - a * b) ** 2;
+        const weight = 1 / ((4 + u * u + v * v) * (225 + error) ** 2);
+        weights += weight;
+        fr += weight * data[j];
+        fg += weight * data[j + 1];
+        fb += weight * data[j + 2];
+        coverage += weight * a;
+      }
+    if (!weights) {
+      if (outside) result[i + 3] = 0;
+      continue;
     }
-    const chroma = j => data[j + hi] - data[j + lo];
-    const ratio = (chroma(b) - chroma(i)) / Math.max(1, chroma(b) - chroma(f));
-    const coverage = 0.65 * (dot / Math.max(1, norm)) + 0.35 * ratio;
-    const a = Math.min(1, Math.max(0, (coverage - 0.16) / 0.73));
-    result[i + 3] = Math.round(data[i + 3] * a);
-    const tint = Math.max(0, chroma(i) - Math.max(0, chroma(f)));
-    const keep = Math.min(1, Math.max(0, (depth[p] / inset - 0.5) / 0.5)) * Math.max(0, 1 - tint / 52);
-    for (let c = 0; c < 3; c++) result[i + c] = data[f + c] * (1 - keep) + data[i + c] * keep;
+    fr /= weights;
+    fg /= weights;
+    fb /= weights;
+    coverage /= weights;
+    const inner = outside ? 0 : clamp((depth[p] - inset * 0.45) / inset);
+    const tint = clamp((spill - 44) / 24) * clamp((radius * 1.5 - depth[p]) / inset);
+    const fade = inner * (1 - tint);
+    // Keep wispy dark hair translucent. A broad semi-transparent border on
+    // pale skin or clothing would instead tint it with the new backdrop.
+    const dark = clamp((135 - (fr + fg + fb) / 3) / 55);
+    const a = clamp((coverage - 0.24 + 0.19 * dark) / (0.55 + 0.36 * dark));
+    result[i + 3] = data[i + 3] * (a + inner * (1 - a) * (1 - dark * tint * 0.45));
+    result[i] = fr + fade * (data[i] - fr);
+    result[i + 1] = fg + fade * (data[i + 1] - fg);
+    result[i + 2] = fb + fade * (data[i + 2] - fb);
   }
   // Reuse the caller’s scratch ImageData. The canvas still holds the original.
   const output = data;
   // Smooth isolated JPEG specks along the contour in premultiplied colour.
   for (let p = 0; p < n; p++) {
-    if (depth[p] >= radius) continue;
     const i = 4 * p;
-    if (depth[p] >= inset || p <= width || p >= n - width - 1 || p % width === 0 ||
-        (p + 1) % width === 0 || (result[i+3] === 255 && depth[p] > inset / 2)) {
-      for (let c = 0; c < 4; c++) output[i+c] = result[i+c];
+    if (
+      labels[p] === 4 ||
+      depth[p] >= inset ||
+      p < width ||
+      p >= n - width - 1 ||
+      p % width === 0 ||
+      (p + 1) % width === 0 ||
+      (result[i + 3] === 255 && depth[p] > inset / 2)
+    ) {
+      for (let c = 0; c < 4; c++) output[i + c] = result[i + c];
       continue;
     }
-    let a = 0, r = 0, g = 0, b = 0;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const j = i + 4 * (dy * width + dx);
-      const weight = (dx ? 1 : 2) * (dy ? 1 : 2) * result[j + 3];
-      a += weight;
-      r += weight * result[j];
-      g += weight * result[j + 1];
-      b += weight * result[j + 2];
-    }
+    let a = 0,
+      r = 0,
+      g = 0,
+      b = 0;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const j = i + 4 * (dy * width + dx);
+        const weight = (dx ? 1 : 4) * (dy ? 1 : 4) * result[j + 3];
+        a += weight;
+        r += weight * result[j];
+        g += weight * result[j + 1];
+        b += weight * result[j + 2];
+      }
     if (a) {
       output[i] = r / a;
       output[i + 1] = g / a;
       output[i + 2] = b / a;
     }
-    output[i + 3] = a / 16;
+    output[i + 3] = a / 36;
   }
   return output;
 }
