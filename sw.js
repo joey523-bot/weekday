@@ -1,10 +1,10 @@
-const APP_VERSION = "20270101.studio.5";
+const APP_VERSION = "20270101.studio.6";
 const CACHE_NAME = `yoyuan-ledger-${APP_VERSION}`;
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./styles/main.css?v=20270101.studio.5",
+  "./styles/main.css?v=20270101.studio.6",
   "./styles/desktop.css",
   "./styles/image-studio.css",
   "./scripts/views/desktop.js",
@@ -33,7 +33,7 @@ const STATIC_ASSETS = [
   "./styles/ios-reminder.css",
   "./styles/xiaoman.css",
   "./styles/themes.css",
-  "./scripts/app.js?v=20270101.studio.5",
+  "./scripts/app.js?v=20270101.studio.6",
   "./scripts/views/push-monitor.js",
   "./styles/push-monitor.css",
   "./scripts/config.js",
@@ -134,28 +134,45 @@ async function activateCaches() {
   await Promise.all([...oldShells, ...oldModels].map(key => caches.delete(key)));
 }
 
+async function downloadPortraitFile(file, priority, report) {
+  // Limit inactivity, not total duration. A slow connection can take several
+  // minutes to deliver the weights even while making steady progress.
+  const controller = new AbortController();
+  let timer;
+  const resetTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), 60000);
+  };
+  resetTimer();
+  try {
+    const response = await fetch(PORTRAIT_PATH + file, { priority, signal: controller.signal });
+    if (response.status !== 200 || !response.body || response.headers.get("content-type")?.includes("text/html")) {
+      throw Error("Invalid portrait asset");
+    }
+    const bytes = new Uint8Array(PORTRAIT_FILES.get(file));
+    const reader = response.body.getReader();
+    let offset = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      resetTimer();
+      bytes.set(value, offset);
+      offset += value.byteLength;
+      report(offset);
+    }
+    if (offset !== bytes.length) throw Error("Incomplete portrait asset");
+    return bytes;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function loadPortraitFile(file, priority, report) {
   const path = PORTRAIT_PATH + file;
   const cache = await caches.open(PORTRAIT_CACHE).catch(() => null);
   const cached = await cache?.match(path);
   if (cached) return cached;
-  const response = await fetch(path, { priority, signal: AbortSignal.timeout(120000) });
-  if (response.status !== 200 || !response.body || response.headers.get("content-type")?.includes("text/html")) {
-    throw Error("Invalid portrait asset");
-  }
-  // Count decoded bytes so progress also works with gzip/Brotli. Never cache
-  // a partial download or a successful HTML fallback from a static host.
-  const bytes = new Uint8Array(PORTRAIT_FILES.get(file));
-  const reader = response.body.getReader();
-  let offset = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    bytes.set(value, offset);
-    offset += value.byteLength;
-    report(offset);
-  }
-  if (offset !== bytes.length) throw Error("Incomplete portrait asset");
+  const bytes = await downloadPortraitFile(file, priority, report);
   const type = file.endsWith(".mjs") ? "text/javascript" : file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
   const result = new Response(bytes, { headers: { "Content-Type": type } });
   if (cache) await cache.put(path, result.clone()).catch(() => {});
@@ -182,8 +199,11 @@ function portraitFile(file, priority, onProgress) {
 
 async function preparePortrait(client) {
   if (!client) {
-    // Background transfers are low priority, one file at a time.
-    for (const file of PORTRAIT_FILES.keys()) await portraitFile(file, "low");
+    // Limit background concurrency. One slow transfer should not block the other.
+    const files = [...PORTRAIT_FILES.keys()];
+    for (let i = 0; i < files.length; i += 2) {
+      await Promise.allSettled(files.slice(i, i + 2).map(file => portraitFile(file, "low")));
+    }
     return;
   }
   // Opening the editor starts remaining transfers immediately, without

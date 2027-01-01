@@ -10,12 +10,20 @@ export function portraitInputSize(width, height) {
 async function predict(image, signal, status) {
   signal.throwIfAborted();
   const worker = new Worker(new URL("./portrait-worker.js", import.meta.url), { type: "module" });
-  let timer, stop;
+  let timer, stop, onProgress;
   try {
     return await new Promise((resolve, reject) => {
       stop = () => reject(signal.reason);
       signal.addEventListener("abort", stop, { once: true });
-      timer = setTimeout(() => reject(Error("人像模型加载超时")), 90000);
+      const resetTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => reject(Error("人像模型加载超时")), 90000);
+      };
+      onProgress = ({ data }) => {
+        if (data?.type === "portrait-progress") resetTimer();
+      };
+      navigator.serviceWorker?.addEventListener("message", onProgress);
+      resetTimer();
       worker.onerror = event => {
         event.preventDefault();
         reject(Error(event.message || "人像模型加载失败"));
@@ -29,6 +37,7 @@ async function predict(image, signal, status) {
     });
   } finally {
     clearTimeout(timer);
+    navigator.serviceWorker?.removeEventListener("message", onProgress);
     signal.removeEventListener("abort", stop);
     worker.terminate();
   }

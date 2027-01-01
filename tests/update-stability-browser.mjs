@@ -89,8 +89,8 @@ try {
   try {
     await page.goto(origin);
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
-    await waitForPortraitFiles(page, 2);
-    assert.equal(portraitRequests.filter(path => path.endsWith('.onnx')).length, 0);
+    await waitForPortraitFiles(page, 3);
+    assert.equal(portraitRequests.filter(path => path.endsWith('.onnx')).length, 1);
     await page.locator('.auth-screen [data-open-dialog=imageStudioDialog]').click();
     const note = page.locator('#imageStudioDialog .st-note');
     await page.waitForFunction(() => /正在下载人像模型 [1-9]\d?%/.test(document.querySelector('#imageStudioDialog .st-note').textContent));
