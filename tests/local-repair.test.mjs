@@ -41,15 +41,15 @@ test("changes to the opposite face and distant texture do not leak through the r
   assert.throws(() => changedRegion(same.data, same.data, w, h, 1), /涂抹/);
 });
 
-test("a protected subtitle can never fall through to whole-image editing if the badge is missing", () => {
+test("a protected subtitle can never fall through to whole-image editing if the badge is missing", async () => {
   const source = scene(270, 140);
   source.getContext = () => ({ getImageData: () => source });
   assert.equal(intent("保留字幕“沿途风景”").tool, "watermark");
   assert.equal(locateBadge(source.data, source.width, source.height), null);
-  assert.throws(() => subtitlePatch(source, "去水印，保留字幕“沿途风景”"), /已保留原图/);
+  await assert.rejects(subtitlePatch(source, "去水印，保留字幕"), /已保留原图/);
 });
 
-test("overlap prompts for the original line, and isolated stamps leave other captions intact", () => {
+test("uncertain overlap preserves the original, and isolated stamps leave other captions intact", () => {
   const { width: w, height: h, data, rect } = scene(320, 100);
   rect(15, 15, 50, 6);
   // A stylized music note and separate ID strokes on a flat background.
@@ -70,6 +70,6 @@ test("overlap prompts for the original line, and isolated stamps leave other cap
   rect(90, 37, 9, 24);
   const overlap = locateBadge(data, w, h);
   const marked = data.slice();
-  assert.throws(() => cleanBadge({ data, width: w, height: h }, overlap), /字幕/);
+  assert.throws(() => cleanBadge({ data, width: w, height: h }, overlap), /已保留原图/);
   assert.deepEqual(data, marked);
 });

@@ -19,7 +19,7 @@ test('one release includes image studio, earnings, leave and synchronized asset 
     assert.ok(assets.includes(path + '?v=' + APP_VERSION));
   }
   for (const path of ['styles/image-studio.css','scripts/views/image-studio.js','scripts/utils/image-studio.js',
-    'scripts/services/image-edit.js','scripts/utils/stamp-repair.js','scripts/utils/subtitle-repair.js','scripts/utils/local-repair.js','styles/earnings.css','scripts/views/earnings.js','scripts/views/leave.js','scripts/utils/work-plan.js']) {
+    'scripts/services/image-edit.js','scripts/utils/stamp-repair.js','scripts/utils/subtitle-repair.js','scripts/utils/caption-reader.js','scripts/utils/local-repair.js','styles/earnings.css','scripts/views/earnings.js','scripts/views/leave.js','scripts/utils/work-plan.js']) {
     assert.ok(assets.includes('./'+path), 'Missing offline asset '+path);
     assert.ok(read(path).length>0);
     if (path.endsWith('.css')) assert.ok(read('styles/main.css').includes(path.slice(7)));

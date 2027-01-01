@@ -93,6 +93,7 @@ const server = createServer(async (req, res) => {
       const mask = form.has("mask") ? Buffer.from(await form.get("mask").arrayBuffer()) : null;
       const [w, h] = await page.evaluate(decodePicture, "data:" + image.type + ";base64," + raw.toString("base64"));
       calls.push({ tool, instruction: form.get("instruction"), mask, w, h });
+      if (tool === "caption") return json({ line: fault === "unknown" ? "" : "周末出去走走" });
       pending = { tool, fault, mask: !!mask, w, h, task: "task-" + calls.length };
       if (fault === "server") return json({ error: "模型暂时不可用" }, 503);
       if (tool === "watermark" || mask || fault === "pending") return json({ task: pending.task }, 202);
@@ -403,6 +404,82 @@ try {
   assert.ok((await watermarkPixels()).every((v, i) => v === [40, 70, 90, 255][i % 4]));
   const guestDownload = await downloadPixels([[38, 67], [320, 360]], [640, 800]);
   assert.deepEqual(guestDownload, [[40, 70, 90, 255], face]);
+  // A different caption from the user sample. No transcript enters the editor.
+  const guestPhoto = q("canvas.st-photo");
+  const removeStamp = q("button.st-auto");
+  const makeStamp = (twoLines) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 540;
+    canvas.height = 360;
+    const g = canvas.getContext("2d");
+    g.fillStyle = "#20354b";
+    g.fillRect(0, 0, 540, 360);
+    g.translate(0, 215);
+    g.fillStyle = "white";
+    g.font = '400 42px "PingFang SC", sans-serif';
+    if (twoLines) g.fillText("青山绿水白云", 82, 60);
+    g.fillText(twoLines ? "今天就去爬山" : "周末出去走走", 82, 103);
+    for (const rect of [
+      [49, 74, 7, 33],
+      [54, 79, 16, 6],
+      [30, 96, 22, 5],
+      [30, 97, 6, 14],
+      [32, 109, 21, 5],
+      [49, 103, 6, 9],
+    ])
+      g.fillRect(...rect);
+    g.fillText("抖音号：8274387", 80, 114);
+    return canvas.toDataURL().split(",")[1];
+  };
+  const loadStamp = async (twoLines) => {
+    const marked = await page.evaluate(makeStamp, twoLines);
+    await q("input[type=file]").setInputFiles({
+      name: "sample.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(marked, "base64"),
+    });
+    await action("save").waitFor({ state: "hidden" });
+  };
+  await loadStamp(true);
+  await page.waitForFunction(() => document.querySelector("#imageStudioDialog canvas.st-photo").width === 540);
+  assert.equal(await q("textarea").isVisible(), false);
+  assert.equal(await removeStamp.innerText(), "一键去水印");
+  const before = await guestPhoto.evaluate((c) => [...c.getContext("2d").getImageData(80, 235, 265, 45).data]);
+  assert.deepEqual(await pixel(51, 300), [255, 255, 255, 255]);
+  await removeStamp.tap();
+  await action("save").waitFor({ timeout: 15000 });
+  assert.deepEqual(await pixel(51, 300), [32, 53, 75, 255]);
+  assert.deepEqual(
+    await guestPhoto.evaluate((c) => [...c.getContext("2d").getImageData(80, 235, 265, 45).data]),
+    before,
+  );
+  assert.ok(
+    await guestPhoto.evaluate(
+      (c) =>
+        [...c.getContext("2d").getImageData(83, 300, 240, 18).data].filter((v, i) => i % 4 === 0 && v > 170).length >
+        400,
+    ),
+  );
+  assert.equal(calls.length, guestStart + 2, "matched captions stay on device");
+  console.log("PASS one-click subtitle protection without typing or uploading");
+  // With no adjacent line, automatic recognition must request a crop only.
+  await loadStamp(false);
+  fault = "unknown";
+  await removeStamp.tap();
+  await q("[role=alert]").waitFor();
+  assert.match(await q("[role=alert]").innerText(), /已保留原图/);
+  assert.deepEqual(await pixel(51, 300), [255, 255, 255, 255]);
+  assert.equal(await action("save").isVisible(), false);
+  fault = "";
+  await removeStamp.tap();
+  await action("save").waitFor({ timeout: 15000 });
+  assert.deepEqual(await pixel(51, 300), [32, 53, 75, 255]);
+  assert.deepEqual(
+    calls.slice(guestStart + 2).map((c) => c.tool),
+    ["caption", "caption"],
+  );
+  assert.ok(calls.slice(-2).every((c) => !c.instruction && c.w <= 1280 && c.h / c.w < 0.5));
+  console.log("PASS uncertain captions preserve the original, verified OCR uses only the cropped region");
   await q("[data-close-dialog]").tap();
   await page.locator("#imageStudioDialog").waitFor({ state: "hidden" });
   assert.ok(await auth.locator("#accountStartForm").isVisible());

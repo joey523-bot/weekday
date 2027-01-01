@@ -188,12 +188,49 @@ export function portraitOutput(layer, sourceWidth, sourceHeight, color, size) {
   return ctx.canvas;
 }
 
+// Only the overlapping line and its immediate context go to vision OCR.
+// Never substitute a generative full-frame edit when a caption is detected.
+async function recognizeCaption(source, badge, offset, signal, status) {
+  status("正在识别重叠字幕…");
+  const { l, end, top, b, s } = badge;
+  const x = Math.max(0, l - s);
+  const y = Math.max(0, offset + top - 2 * s);
+  const w = Math.min(source.width, end + s) - x;
+  const h = Math.min(source.height, offset + b + s) - y;
+  const scale = Math.min(3, 1280 / Math.max(w, h));
+  const ctx = canvas2d(Math.round(w * scale), Math.round(h * scale));
+  const body = new FormData();
+  try {
+    ctx.drawImage(source, x, y, w, h, 0, 0, ctx.canvas.width, ctx.canvas.height);
+    body.set("image", await blobOf(ctx.canvas, "image/jpeg"));
+    body.set("tool", "caption");
+  } finally {
+    release(ctx.canvas);
+  }
+  const response = await fetch(ENDPOINT, {
+    method: "POST",
+    body,
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(40000)]),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw Error(result?.error || "字幕识别失败，已保留原图。");
+  return result?.line || "";
+}
+
 export async function editImage(source, tool, instruction, signal, status, mask = null) {
   const { width, height } = source;
   if (mask && (mask.width !== width || mask.height !== height)) throw Error("选区与原图尺寸不一致。");
   const bounds = mask && brushBounds(mask);
   if (tool === "watermark") {
-    const patch = (!mask && subtitlePatch(source, instruction)) || stampPatch(source, instruction, mask, bounds);
+    status("正在区分水印和字幕…");
+    const patch =
+      (!mask &&
+        (await subtitlePatch(source, instruction, signal, (badge, offset) =>
+          recognizeCaption(source, badge, offset, signal, status),
+        ))) ||
+      stampPatch(source, instruction, mask, bounds);
+    signal.throwIfAborted();
     if (patch) {
       status("正在本机修复水印");
       const output = canvas2d(width, height);

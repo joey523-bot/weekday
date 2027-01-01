@@ -362,6 +362,8 @@ body:has(.studio-dialog[open]) {
   font-weight: 600;
 }
 
+.studio-dialog form button.st-auto { width: 100%; }
+
 .st-panel small {
   display: block;
   text-align: center;

@@ -235,3 +235,30 @@ test("provider errors are safe to display and a timeout never triggers another p
   }
   assert.equal(fetch.mock.callCount(), 4);
 });
+
+test("caption recognition only accepts small crops, uses fixed OCR instructions and returns one subtitle", async (t) => {
+  const fields = { tool: "caption", image };
+  let answer = "明天还要上班";
+  const fetch = t.mock.method(globalThis, "fetch", (url, init) => {
+    assert.equal(url, base + "/compatible-mode/v1/chat/completions");
+    const request = JSON.parse(init.body);
+    assert.equal(request.model, "qwen3-vl-plus");
+    assert.equal(request.max_tokens, 64);
+    assert.match(request.messages[0].content[1].text, /字幕/);
+    assert.ok(request.messages[0].content[0].image_url.url.startsWith("data:image/png;base64,"));
+    return Response.json({ choices: [{ message: { content: answer } }] });
+  });
+  for (const extra of [
+    { instruction: "其他要求" },
+    { mask },
+    { size: "640*800" },
+    { image: new File([png(1500, 300)], "large.png", { type: "image/png" }) },
+  ]) {
+    assert.equal((await post({ ...fields, ...extra })).status, 400);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(await (await post(fields)).json(), { line: answer });
+  for (answer of ["抖音号123", "第一行\n第二行", "<script>", "", null]) {
+    assert.deepEqual(await (await post(fields)).json(), { line: "" });
+  }
+});

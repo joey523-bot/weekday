@@ -1,3 +1,4 @@
+import { readCaption } from "./caption-reader.js";
 import { canvas2d, release } from "./image-studio.js";
 
 // Locate a separate white music-note badge and the adjoining single-line ID.
@@ -68,7 +69,7 @@ export function locateBadge(data, w, h) {
           break;
         }
     }
-    if (end - start < s * 3 || end - start > s * 22) continue;
+    if (start - r < s * 0.12 || end - start < s * 3 || end - start > s * 22) continue;
     const rowCount = (y) => {
       let n = 0;
       for (let x = start; x <= end; x++) n += ink[y * w + x];
@@ -158,9 +159,8 @@ export function cleanBadge(image, badge, text) {
   const { width: w, height: h, data } = image;
   const { l, t, b, start, end, top, s, ink } = badge;
   const protect = text ? fitCaption(badge, w, h, text) : null;
-  if (text && !protect) throw Error("没有匹配到这句字幕，请检查原文，或改用涂抹选区。");
-  if (!text && top < t - s * 0.1)
-    throw Error("水印压住了字幕。请在下方输入「保留字幕“原句”」，把原句换成被遮住的那一行。");
+  if (!protect && (text || top < t - s * 0.1))
+    throw Error("无法可靠分离字幕和水印，已保留原图。");
   // Sample vertically, so that frames, panel dividers and window edges
   // passing behind a horizontal stamp stay aligned.
   const pad = Math.max(2, Math.round(s * 0.06));
@@ -222,19 +222,27 @@ export function cleanBadge(image, badge, text) {
   return image;
 }
 
-export function subtitlePatch(source, instruction) {
+export async function subtitlePatch(source, instruction, signal, recognize) {
   const { width, height } = source;
-  const line = instruction.match(/(?:保留|保护)(?:原有|原来|原)?字幕[：:\s]*[“「"]([^”」"]+)[”」"]/u)?.[1];
   const explicit = /(?:保留|保护).*字幕/.test(instruction);
-  if (explicit && !line) throw Error("请用引号标出要保留的字幕原句，或涂抹水印位置。");
-  if (!line && instruction && !/抖音|底部|下方|^(?:去掉|去除|移除|删除)?水印$/.test(instruction)) return null;
-  const h = Math.min(height, Math.max(100, Math.round(height * 0.32)));
+  if (!explicit && instruction && !/抖音|底部|下方|^(?:去掉|去除|移除|删除)?水印$/.test(instruction)) return null;
+  const h = Math.min(height, Math.max(165, Math.round(height * 0.32)));
   if (width * h <= 3000000) {
     const y = height - h;
     const image = source.getContext("2d").getImageData(0, y, width, h);
     const badge = locateBadge(image.data, width, h);
-    if (badge) return { image: cleanBadge(image, badge, line), x: 0, y };
+    if (badge) {
+      const { top, t, s } = badge;
+      let line = "";
+      if (top < t - s * 0.1) {
+        line = await readCaption(badge, width, signal);
+        signal?.throwIfAborted();
+        if (!line && recognize) line = await recognize(badge, y);
+        signal?.throwIfAborted();
+      }
+      return { image: cleanBadge(image, badge, line), x: 0, y };
+    }
   }
-  if (line) throw Error("没有找到可分离的底部水印，已保留原图。请涂抹水印位置。");
+  if (explicit) throw Error("无法确认字幕和水印的位置，已保留原图。");
   return null;
 }

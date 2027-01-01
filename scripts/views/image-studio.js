@@ -7,7 +7,7 @@ const colors = { red: "#d92b2b", white: "#ffffff", blue: "#1698e8" };
 const hints = {
   idphoto: "例如，换红底一寸",
   erase: "例如，去掉右边的人和他的影子",
-  watermark: "例如，去掉右下角的水印",
+  watermark: "",
   custom: "描述想改的内容",
 };
 
@@ -328,9 +328,10 @@ export function setupImageStudio(root) {
     q(".st-paint label").hidden = !mode;
     q(".st-mask").hidden = !!comparing;
     text.placeholder = hints[tool];
-    text.hidden = !!mode || selected;
+    const automatic = tool === "watermark" && !mode && !selected;
+    text.hidden = !!mode || selected || automatic;
     const label = q(".st-selection-label");
-    label.hidden = !text.hidden;
+    label.hidden = !text.hidden || automatic;
     label.textContent = edgeEdit ? "保留绿色区域，移除橙色区域" : "只修复涂抹区域";
     for (const el of dialog.querySelectorAll(".st-panel button, .st-panel input, select, textarea, header [data-act]"))
       el.disabled = busy;
@@ -351,12 +352,14 @@ export function setupImageStudio(root) {
     btn("undo").disabled = busy || !previous;
     const submit = q('button[type="submit"]');
     submit.disabled = busy || (!!mode && !selected) || (tool === "custom" && !text.value.trim());
-    submit.textContent = selected ? "应用选区" : edgeEdit ? "换底" : "处理";
-    const notice = "提交后由阿里云百炼处理照片，可能计费。";
+    submit.textContent = automatic ? "一键去水印" : selected ? "应用选区" : edgeEdit ? "换底" : "处理";
+    submit.setAttribute("aria-label", automatic ? "一键去水印" : "发送修图要求");
+    submit.classList.toggle("st-auto", automatic);
+    const notice = "云端处理由阿里云百炼提供，可能计费。";
     const tips = {
       idphoto: "纯色蓝底、红底等证件照优先在本机换底。",
       erase: "可指定左侧或右侧。多人靠得近时，请涂抹目标及影子。",
-      watermark: "底部抖音水印遮字时，可输入「保留字幕“原句”」。其他水印可涂抹选区。",
+      watermark: "自动识别水印和字幕。需要时会上传局部图片识别字幕。",
       custom: "全图处理可能改变其他细节。",
     };
     q(".st-note").textContent = edgeEdit
