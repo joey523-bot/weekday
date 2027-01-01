@@ -190,13 +190,16 @@ export function portraitOutput(layer, sourceWidth, sourceHeight, color, size) {
 
 // Only the overlapping line and its immediate context go to vision OCR.
 // Never substitute a generative full-frame edit when a caption is detected.
-async function recognizeCaption(source, badge, offset, signal, status) {
+async function recognizeCaption(source, badge, offset, grid, signal, status) {
   status("正在识别重叠字幕…");
-  const { l, end, top, b, s } = badge;
-  const x = Math.max(0, l - s);
-  const y = Math.max(0, offset + top - 2 * s);
-  const w = Math.min(source.width, end + s) - x;
-  const h = Math.min(source.height, offset + b + s) - y;
+  // Exclude the platform logo and trailing account characters when possible.
+  const { start, end, top, s } = badge;
+  const pad = Math.round(0.25 * s);
+  const right = grid ? start + grid.count * grid.step : end;
+  const x = Math.max(0, start - pad);
+  const y = Math.max(0, offset + top - Math.round(1.6 * s));
+  const w = Math.min(source.width, right + pad) - x;
+  const h = Math.min(source.height, offset + top + Math.round(1.1 * s)) - y;
   const scale = Math.min(3, 1280 / Math.max(w, h));
   const ctx = canvas2d(Math.round(w * scale), Math.round(h * scale));
   const body = new FormData();
@@ -226,8 +229,8 @@ export async function editImage(source, tool, instruction, signal, status, mask 
     status("正在区分水印和字幕…");
     const patch =
       (!mask &&
-        (await subtitlePatch(source, instruction, signal, (badge, offset) =>
-          recognizeCaption(source, badge, offset, signal, status),
+        (await subtitlePatch(source, instruction, signal, (badge, offset, grid) =>
+          recognizeCaption(source, badge, offset, grid, signal, status),
         ))) ||
       stampPatch(source, instruction, mask, bounds);
     signal.throwIfAborted();

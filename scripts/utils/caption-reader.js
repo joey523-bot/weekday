@@ -3,7 +3,7 @@ import { canvas2d, release } from "./image-studio.js";
 // Estimate pitch from the neighboring unobstructed line, not the account ID.
 // A line can be wider or shorter than the previous one, so count cells with
 // visible ink above the ID before scoring their remaining strokes.
-function layout({ top, start, end, ink, s, t }, w) {
+export function captionLayout({ top, start, end, ink, s, t }, w) {
   const hasInk = (y) => {
     let hits = 0;
     for (let x = start; x <= end; x++) if (ink[y * w + x] && ++hits >= 3) return true;
@@ -51,8 +51,7 @@ function characters() {
   return new TextDecoder("gb18030").decode(bytes);
 }
 
-export async function readCaption(badge, w, signal) {
-  const grid = layout(badge, w);
+export async function readCaption(badge, w, signal, grid = captionLayout(badge, w)) {
   if (!grid || typeof document === "undefined") return "";
   const { ink, top } = badge;
   const { left, step, count } = grid;

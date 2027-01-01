@@ -1,4 +1,4 @@
-import { readCaption } from "./caption-reader.js";
+import { captionLayout, readCaption } from "./caption-reader.js";
 import { canvas2d, release } from "./image-studio.js";
 
 // Locate a separate white music-note badge and the adjoining single-line ID.
@@ -235,10 +235,12 @@ export async function subtitlePatch(source, instruction, signal, recognize) {
       const { top, t, s } = badge;
       let line = "";
       if (top < t - s * 0.1) {
-        line = await readCaption(badge, width, signal);
+        const grid = captionLayout(badge, width);
+        line = await readCaption(badge, width, signal, grid);
         signal?.throwIfAborted();
-        if (!line && recognize) line = await recognize(badge, y);
+        if (!line && recognize) line = await recognize(badge, y, grid);
         signal?.throwIfAborted();
+        if (grid && Array.from(line).length !== grid.count) line = "";
       }
       return { image: cleanBadge(image, badge, line), x: 0, y };
     }

@@ -93,7 +93,7 @@ const server = createServer(async (req, res) => {
       const mask = form.has("mask") ? Buffer.from(await form.get("mask").arrayBuffer()) : null;
       const [w, h] = await page.evaluate(decodePicture, "data:" + image.type + ";base64," + raw.toString("base64"));
       calls.push({ tool, instruction: form.get("instruction"), mask, w, h });
-      if (tool === "caption") return json({ line: fault === "unknown" ? "" : "周末出去走走" });
+      if (tool === "caption") return json({ line: fault === "unknown" ? "" : fault === "short" ? "今天就去" : "周末出去走走" });
       pending = { tool, fault, mask: !!mask, w, h, task: "task-" + calls.length };
       if (fault === "server") return json({ error: "模型暂时不可用" }, 503);
       if (tool === "watermark" || mask || fault === "pending") return json({ task: pending.task }, 202);
@@ -480,6 +480,23 @@ try {
   );
   assert.ok(calls.slice(-2).every((c) => !c.instruction && c.w <= 1280 && c.h / c.w < 0.5));
   console.log("PASS uncertain captions preserve the original, verified OCR uses only the cropped region");
+  // Even a correct prefix can fit the strokes, but must never erase the rest of the line.
+  await loadStamp(true);
+  await page.evaluate(() => {
+    const decode = TextDecoder.prototype.decode;
+    TextDecoder.prototype.decode = function (...args) {
+      return this.encoding === "gb18030" ? "" : decode.apply(this, args);
+    };
+  });
+  fault = "short";
+  await removeStamp.tap();
+  await q("[role=alert]").waitFor();
+  assert.match(await q("[role=alert]").innerText(), /已保留原图/);
+  assert.equal(calls.at(-1).tool, "caption");
+  assert.equal(calls.length, guestStart + 5);
+  assert.equal(await action("save").isVisible(), false);
+  assert.deepEqual(await pixel(51, 300), [255, 255, 255, 255]);
+  console.log("PASS partial transcripts cannot erase the rest of the caption");
   await q("[data-close-dialog]").tap();
   await page.locator("#imageStudioDialog").waitFor({ state: "hidden" });
   assert.ok(await auth.locator("#accountStartForm").isVisible());
